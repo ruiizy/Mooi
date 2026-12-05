@@ -1,3 +1,6 @@
 .env
 .DS_Store
 .env.local
+
+# Playwright MCP snapshots and console logs
+.playwright-mcp/

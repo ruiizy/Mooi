@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet } from '@tanstack/react-router';
 import { ROUTES } from '@/app/routes';
 import { trySilentSignIn } from '@/features/auth/lib/accessTokenProvider';
 import { useAuthStore } from '@/stores/authStore';

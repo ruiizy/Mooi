@@ -1,11 +1,12 @@
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet } from '@tanstack/react-router';
 import { ROUTES } from '@/app/routes';
 import type { PlayerRole } from '@/features/auth/types/PlayerRole';
+import type { SectionRoute } from '@/layouts/app/types/AppNavLink';
 import { useAuthStore } from '@/stores/authStore';
 
 interface RoleRouteProps {
   role: PlayerRole;
-  redirectTo?: string;
+  redirectTo?: SectionRoute;
 }
 
 export const RoleRoute = ({ role, redirectTo = ROUTES.projects }: RoleRouteProps) => {

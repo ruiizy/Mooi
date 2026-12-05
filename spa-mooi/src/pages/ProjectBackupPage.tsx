@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { Activity, Compass, FileCode2, GitCompareArrows, LayoutDashboard, MessagesSquare, Terminal, X } from 'lucide-react';
+import { useCallback, useState } from 'react';
+import { useParams } from '@tanstack/react-router';
+import { DatabaseBackup, KeyRound, Rocket, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { deploymentLink } from '@/app/paths';
 import { ROUTES } from '@/app/routes';
 import { useAgentConnections } from '@/features/agents/hooks/useAgentConnections';
 import {
@@ -11,7 +12,6 @@ import { BackupConsolePanel } from '@/features/backups/components/BackupConsoleP
 import { BackupDeleteDialog } from '@/features/backups/components/BackupDeleteDialog';
 import { BackupDetailDialog } from '@/features/backups/components/BackupDetailDialog';
 import { BackupOverviewPanel } from '@/features/backups/components/BackupOverviewPanel';
-import { BackupPageHeader } from '@/features/backups/components/BackupPageHeader';
 import { BackupRestoreDialog } from '@/features/backups/components/BackupRestoreDialog';
 import { useBackupOverview } from '@/features/backups/hooks/useBackupOverview';
 import { useProjectBackups } from '@/features/backups/hooks/useProjectBackups';
@@ -21,10 +21,10 @@ import { BACKUP_DOCUMENTS } from '@/features/backups/lib/backupDocuments';
 import { BACKUP_FILES_SOURCE } from '@/features/backups/lib/backupFilesSource';
 import { backupOperationLabel } from '@/features/backups/lib/backupOperationLabel';
 import { backupStage } from '@/features/backups/lib/backupStage';
+import { BACKUP_STAGE_VIEWS } from '@/features/backups/lib/backupStageView';
 import type { Backup } from '@/features/backups/types/Backup';
 import type { BackupAgentIntent } from '@/features/backups/types/BackupAgentIntent';
 import type { BackupSnapshot } from '@/features/backups/types/BackupSnapshot';
-import type { BackupTab } from '@/features/backups/types/BackupTab';
 import { PlatformAgentDialog } from '@/features/platform/components/PlatformAgentDialog';
 import { PlatformChatPanel } from '@/features/platform/components/PlatformChatPanel';
 import { PlatformDeleteDialog } from '@/features/platform/components/PlatformDeleteDialog';
@@ -33,38 +33,44 @@ import { PlatformFilesPanel } from '@/features/platform/components/PlatformFiles
 import { usePlatformChat } from '@/features/platform/hooks/usePlatformChat';
 import { usePlatformFiles } from '@/features/platform/hooks/usePlatformFiles';
 import { usePlatformOperation } from '@/features/platform/hooks/usePlatformOperation';
-import { useProjects } from '@/features/projects/hooks/useProjects';
-import { findProject } from '@/features/projects/lib/findProject';
+import { OperationHeader } from '@/features/production/components/operation/OperationHeader';
+import { OperationProjectGate } from '@/features/production/components/operation/OperationProjectGate';
+import { OperationSessionPanel } from '@/features/production/components/operation/OperationSessionPanel';
+import { operationTabs } from '@/features/production/lib/operationTabs';
+import type { OperationTab } from '@/features/production/types/OperationTab';
+import type { Project } from '@/features/projects/types/Project';
 import { closeSession } from '@/features/sessions/api/sessionsApi';
-import { Button } from '@/shared/components/Button';
-import { Card } from '@/shared/components/Card';
-import { EmptyState } from '@/shared/components/EmptyState';
-import { buttonStyles } from '@/shared/styles/buttonStyles';
-import type { TabItem } from '@/shared/types/TabItem';
+import type { ActionItem } from '@/shared/components/actions/ActionItem';
+import { Button } from '@/shared/components/actions/Button';
+import { useTabParam } from '@/shared/components/navigation/useTabParam';
+import { useBackLink } from '@/shared/hooks/useBackLink';
+import type { BackLink } from '@/shared/types/BackLink';
 import { cn } from '@/shared/utils/cn';
 import { useSessionsStore } from '@/stores/sessionsStore';
 
-const ChangesPanel = lazy(() => import('@/features/sessions/components/changes/ChangesPanel').then((module) => ({ default: module.ChangesPanel })));
-const TracePanel = lazy(() => import('@/features/traces/components/TracePanel').then((module) => ({ default: module.TracePanel })));
+const TAB_IDS: readonly OperationTab[] = ['overview', 'chat', 'console', 'files', 'changes', 'trace'];
+
+/** One project's backups; resolves the project first. */
+export const ProjectBackupPage = () => {
+  const { projectId } = useParams({ strict: false });
+  const back = useBackLink({ link: { to: ROUTES.backups }, label: 'Backups' });
+  return <OperationProjectGate projectId={projectId} back={back}>{(project) => <BackupScreen key={project.id} project={project} back={back} />}</OperationProjectGate>;
+};
 
 /**
- * One project's backups, shaped like its deployment view: an overview first, then tabs for the backup
- * chat, the live console, the platform-stored files and the chat's repository changes as they become
- * relevant. The active tab lives in `?tab=` so a reload lands back on the same view.
+ * Shaped like the deployment screen: an overview first, then views for the backup chat, the live
+ * console, the platform-stored files and the chat's repository changes and trace as they become
+ * relevant. The active view lives in `?tab=` so a reload lands back on it.
  */
-export const ProjectBackupPage = () => {
-  const { projectId } = useParams();
-  const { projects, status } = useProjects();
-  const project = findProject(projects, projectId);
+const BackupScreen = ({ project, back }: { project: Project; back: BackLink }) => {
   const { connections } = useAgentConnections();
-
-  const stream = usePlatformOperation<BackupSnapshot>(project?.id, 'backup');
+  const stream = usePlatformOperation<BackupSnapshot>(project.id, 'backup');
   const refreshKey = `${stream.configurationRevision}:${stream.snapshot?.operationId ?? ''}:${stream.snapshot?.state ?? ''}`;
-  const { overview, error: overviewError, reload } = useBackupOverview(project?.id, refreshKey);
-  const list = useProjectBackups(project?.id, refreshKey);
-  const { chat, starting, error: chatError, start, clearError } = usePlatformChat(project?.id, 'backup');
-  const files = usePlatformFiles(project?.id, stream.configurationRevision, BACKUP_FILES_SOURCE);
-  const fetchDiff = useCallback((path: string) => fetchBackupFileDiff(project?.id ?? '', path), [project?.id]);
+  const { overview, error: overviewError, reload } = useBackupOverview(project.id, refreshKey);
+  const list = useProjectBackups(project.id, refreshKey);
+  const { chat, starting, error: chatError, start, clearError } = usePlatformChat(project.id, 'backup');
+  const files = usePlatformFiles(project.id, stream.configurationRevision, BACKUP_FILES_SOURCE);
+  const fetchDiff = useCallback((path: string) => fetchBackupFileDiff(project.id, path), [project.id]);
   const repositoryChanges = useSessionsStore((state) => (chat ? state.byId[chat.id]?.changes?.files.length ?? 0 : 0));
   const snapshot = stream.snapshot ?? overview?.snapshot ?? null;
   const stage = overview ? backupStage(overview, snapshot, list.backups[0], Boolean(chat)) : 'unconfigured';
@@ -72,7 +78,7 @@ export const ProjectBackupPage = () => {
   const configured = Boolean(overview?.configured);
   const running = stage === 'running';
 
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [tab, openTab] = useTabParam(TAB_IDS, 'overview');
   const [agentIntent, setAgentIntent] = useState<BackupAgentIntent | null>(null);
   const [environmentOpen, setEnvironmentOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -85,19 +91,6 @@ export const ProjectBackupPage = () => {
   // The chat only lives while the scripts are being (re)written; once proven it may be closed.
   const chatTested = Boolean(chat && overview?.chatTested && overview.chatSessionId === chat.id);
   const chatClosable = chatTested && chat?.status === 'ready' && !chat.pending && !running;
-
-  const tabs: TabItem[] = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    ...(chat ? [{ id: 'chat', label: 'Chat', icon: MessagesSquare, dot: chat.status === 'working' || chat.status === 'waiting' || chat.status === 'provisioning',
-      ...(chatClosable ? { onClose: () => void closeChat(), closeLabel: 'Close backup chat' } : {}) }] : []),
-    ...(snapshot?.operationId ? [{ id: 'console', label: 'Console', icon: Terminal, dot: running }] : []),
-    ...(configured || chat || files.documents?.draft ? [{ id: 'files', label: 'Platform files', icon: FileCode2, count: files.summary?.files.length || undefined }] : []),
-    ...(chat ? [{ id: 'changes', label: 'Changes', icon: GitCompareArrows, count: repositoryChanges || undefined }] : []),
-    ...(chat ? [{ id: 'trace', label: 'Trace', icon: Activity }] : []),
-  ];
-  const requested = searchParams.get('tab');
-  const tab = (tabs.some((item) => item.id === requested) ? requested : 'overview') as BackupTab;
-  const openTab = (next: string) => setSearchParams(next === 'overview' ? {} : { tab: next }, { replace: true });
 
   const closeChat = async () => {
     if (!chat) return;
@@ -113,16 +106,12 @@ export const ProjectBackupPage = () => {
     }
   };
 
-  if (!project) {
-    if (status === 'loading' || status === 'idle') {
-      return <div className="mx-auto w-full max-w-6xl px-5 pt-7 pb-[calc(1.75rem+var(--safe-bottom))] sm:px-8 lg:px-10 lg:pt-10 lg:pb-10"><Card className="h-56 animate-pulse-soft" /></div>;
-    }
-    return <div className="mx-auto w-full max-w-6xl px-5 pt-7 pb-[calc(1.75rem+var(--safe-bottom))] sm:px-8 lg:px-10 lg:pt-10 lg:pb-10">
-      <EmptyState icon={Compass} title="Project not found" description="This project is not part of your workspace.">
-        <Link to={ROUTES.backups} className={buttonStyles('secondary', 'md')}>Back to backups</Link>
-      </EmptyState>
-    </div>;
-  }
+  const tabs = operationTabs({
+    chat, onCloseChat: chatClosable ? () => void closeChat() : undefined, closeChatLabel: 'Close backup chat',
+    operationId: snapshot?.operationId ?? null, running: snapshot?.state === 'running',
+    showFiles: configured || Boolean(chat) || Boolean(files.documents?.draft), pendingFiles: files.summary?.files.length ?? 0, repositoryChanges,
+  });
+  const view: OperationTab = tabs.some((item) => item.id === tab) ? tab : 'overview';
 
   /** Starts one operation and follows it in the console; errors stay on the overview. */
   const operate = async (operation: () => Promise<BackupSnapshot>): Promise<boolean> => {
@@ -153,44 +142,49 @@ export const ProjectBackupPage = () => {
   };
   const fixFailure = () => (chat ? openTab('chat') : openAgent('fix'));
   const failed = snapshot?.state === 'failed' ? backupOperationLabel(snapshot.action, snapshot.target).toLowerCase() : null;
+  const stageView = BACKUP_STAGE_VIEWS[stage];
+  const deployedRelease = overview?.deployedRelease ?? null;
+  const actions: ActionItem[] = [
+    ...(overview?.active ? [{ id: 'backup', label: 'Create backup', icon: DatabaseBackup, primary: true, variant: 'brand' as const,
+      loading: busy || running, disabled: running || !deployedRelease, onSelect: requestBackup }] : []),
+    { id: 'variables', label: 'Environment variables', icon: KeyRound, onSelect: () => setEnvironmentOpen(true) },
+    ...(configured ? [{ id: 'reconfigure', label: 'Change backups', icon: SlidersHorizontal, disabled: running, onSelect: () => openAgent('update') }] : []),
+    { id: 'production', label: 'Production deployment', icon: Rocket, to: deploymentLink(project.id) },
+    { id: 'delete', label: 'Delete configuration', icon: Trash2, destructive: true, disabled: !configured || running, onSelect: () => setDeleteOpen(true) },
+  ];
   const actionable = (backup: Backup) => Boolean(overview?.active) && !running && !busy && backup.state === 'succeeded';
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <BackupPageHeader project={project} stage={stage} active={Boolean(overview?.active)} configured={configured}
-        deployedRelease={overview?.deployedRelease ?? null} tabs={tabs} tab={tab} onTabChange={openTab} onBackup={requestBackup}
-        onReconfigure={() => openAgent('update')} onEnvironment={() => setEnvironmentOpen(true)} onDelete={() => setDeleteOpen(true)} />
+      <OperationHeader back={back} title={project.name} idPrefix="backup" tabsLabel="Backup views"
+        status={{ label: stageView.label, tone: stageView.tone, pulse: running }}
+        meta={deployedRelease ? <span className="inline-flex items-center gap-1.5"><Rocket aria-hidden className="size-3.5" />Production runs <span className="font-mono">{deployedRelease}</span></span> : null}
+        actions={actions} actionsLabel="More backup actions" tabs={tabs} tab={view} onTabChange={(next) => openTab(next as OperationTab)} />
 
-      <div className="relative min-h-0 flex-1 bg-canvas">
-        {tab === 'overview' ? <BackupOverviewPanel project={project} overview={overview} error={overviewError ?? actionError} onRetry={reload}
+      <div role="tabpanel" id={`backup-panel-${view}`} aria-labelledby={`backup-tab-${view}`} className="relative min-h-0 flex-1 bg-canvas">
+        {view === 'overview' ? <BackupOverviewPanel projectId={project.id} overview={overview} error={overviewError ?? actionError} onRetry={reload}
           stage={stage} hasChat={Boolean(chat)} missingVariables={missing} list={list} busy={busy}
           onSetup={() => openAgent('setup')} onBackup={requestBackup} onOpenChat={() => openTab('chat')} onOpenConsole={() => openTab('console')}
           onFix={fixFailure} onEnvironment={() => setEnvironmentOpen(true)} onOpenBackup={setDetail} onVerify={verify}
           onRestore={setRestoring} onDelete={setRemoving} /> : null}
 
-        {chat ? <div className={cn('h-full', tab !== 'chat' && 'hidden')}>
+        {chat ? <div className={cn('h-full', view !== 'chat' && 'hidden')}>
           <PlatformChatPanel key={chat.id} sessionId={chat.id} loadingLabel="Opening the backup chat…"
             completion={chatClosable ? { done: true, title: 'Backed up and verified.', description: 'Close this chat to accept its platform files.',
-              action: <Button variant="brand" size="sm" onClick={() => void closeChat()}><X className="size-4" />Close chat</Button> } : null} />
+              action: <Button variant="brand" size="sm" icon={X} onClick={() => void closeChat()}>Close chat</Button> } : null} />
         </div> : null}
 
-        {tab === 'console' ? <BackupConsolePanel snapshot={snapshot} logs={stream.logs} hasChat={Boolean(chat)}
+        {view === 'console' ? <BackupConsolePanel snapshot={snapshot} logs={stream.logs} hasChat={Boolean(chat)}
           canBackup={Boolean(overview?.active) && !running} onOpenChat={() => openTab('chat')} onFix={() => openAgent('fix')}
           onBackup={requestBackup} /> : null}
 
-        {tab === 'files' ? <PlatformFilesPanel fields={BACKUP_DOCUMENTS} documents={files.documents} summary={files.summary}
+        {view === 'files' ? <PlatformFilesPanel fields={BACKUP_DOCUMENTS} documents={files.documents} summary={files.summary}
           loadError={files.error} locked={running} fetchDiff={fetchDiff}
           saveDraft={(draft) => saveBackupDraft(project.id, draft)} onSaved={files.reload}
           emptyDescription="The agent saves BACKUP.md, backup.sh, restore.sh and delete.sh here one by one while it prepares the backups. They live in Mooi, never in the repository." /> : null}
 
-        {tab === 'changes' && chat ? <Suspense fallback={<p className="p-6 text-sm text-ink-muted">Loading changes…</p>}>
-          <ChangesPanel sessionId={chat.id} showMerge={false}
-            emptyDescription={`Backups rarely need repository changes. When they do, the agent asks before committing them to ${project.defaultBranch}.`} />
-        </Suspense> : null}
-
-        {tab === 'trace' && chat ? <Suspense fallback={<p className="p-6 text-sm text-ink-muted">Loading trace…</p>}>
-          <TracePanel key={chat.id} sessionId={chat.id} active />
-        </Suspense> : null}
+        {(view === 'changes' || view === 'trace') && chat ? <OperationSessionPanel view={view} sessionId={chat.id}
+          changesDescription={`Backups rarely need repository changes. When they do, the agent asks before committing them to ${project.defaultBranch}.`} /> : null}
       </div>
 
       {agentIntent ? <PlatformAgentDialog key={agentIntent} copy={BACKUP_AGENT_COPY[agentIntent]} projectName={project.name}

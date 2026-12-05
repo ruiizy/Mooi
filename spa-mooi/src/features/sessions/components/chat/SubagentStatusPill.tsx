@@ -1,6 +1,6 @@
 import { subagentStatusLabel, subagentStatusPulses, subagentStatusTone } from '@/features/sessions/lib/subagentStatusTone';
 import type { SubagentStatus } from '@/features/sessions/types/SubagentStatus';
-import { StatusDot } from '@/shared/components/StatusDot';
+import { StatusDot } from '@/shared/components/data-display/StatusDot';
 import { toneStyles } from '@/shared/styles/toneStyles';
 import { cn } from '@/shared/utils/cn';
 

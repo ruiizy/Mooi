@@ -25,7 +25,7 @@ export const QueuedMessageStack = ({ messages, disabled, onEdit, onRemove }: Que
       </p>
       <ol className="flex max-h-[min(12rem,24dvh)] flex-col overflow-y-auto overscroll-contain px-1.5 pt-1 pb-1.5">
         {messages.map((message, index) => (
-          <li key={message.id} className="flex animate-fade-up items-center gap-2 rounded-xl px-1.5 py-1 hover:bg-surface sm:px-2">
+          <li key={message.id} className="flex animate-fade-up items-center gap-2 rounded-xl px-1.5 py-1 hover-device:hover:bg-surface sm:px-2">
             <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-3 font-mono text-[10px] font-semibold text-ink-muted">
               {index + 1}
             </span>
@@ -41,13 +41,13 @@ export const QueuedMessageStack = ({ messages, disabled, onEdit, onRemove }: Que
             ) : (
               <button type="button" onClick={() => onEdit(message)} disabled={disabled}
                 aria-label={`Edit queued message ${index + 1}`} title="Edit"
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-subtle transition hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50">
+                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-subtle transition hover-device:hover:bg-surface-2 hover-device:hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50">
                 <Pencil className="size-3.5" aria-hidden="true" />
               </button>
             )}
             <button type="button" onClick={() => onRemove(message.id)} disabled={disabled}
               aria-label={`Remove queued message ${index + 1}`} title="Remove"
-              className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-subtle transition hover:bg-surface-2 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50">
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-subtle transition hover-device:hover:bg-surface-2 hover-device:hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50">
               <X className="size-4" aria-hidden="true" />
             </button>
           </li>

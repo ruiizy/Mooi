@@ -20,4 +20,6 @@ export interface SessionTranscriptState {
   lastMerge: MergeCompletion | null;
   lastSeq: number;
   streamState: SessionStreamState;
+  /** True once the stream's `session.sync` closed its first replay: the history is complete. */
+  synced: boolean;
 }

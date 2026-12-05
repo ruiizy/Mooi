@@ -196,7 +196,7 @@ public class Agents {
                 return false;
             }
             return node.properties().stream().allMatch(entry -> isPath(entry.getKey())
-                    && entry.getValue().isString() && isBase64(entry.getValue().asText()));
+                    && entry.getValue().isString() && isBase64(entry.getValue().asString()));
         }
 
         private static boolean isPath(String path) {
@@ -702,7 +702,7 @@ public class Agents {
         if (value == null || !value.isString()) {
             return null;
         }
-        String stripped = value.asText().strip();
+        String stripped = value.asString().strip();
         return stripped.isEmpty() ? null : stripped;
     }
 

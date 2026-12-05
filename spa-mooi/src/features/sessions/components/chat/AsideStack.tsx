@@ -20,7 +20,7 @@ export const AsideStack = ({ asides, onDismiss }: AsideStackProps) => {
   if (asides.length === 0) return null;
 
   return (
-    <section aria-label="Side questions" aria-live="polite" className="mx-auto w-full max-w-[60rem] shrink-0 px-2.5 pt-2 sm:px-8">
+    <section aria-label="Side questions" aria-live="polite" data-keyboard-dock className="mx-auto w-full max-w-[60rem] shrink-0 px-2.5 pt-2 sm:px-8">
       <ul ref={listRef} className="flex max-h-[min(22rem,38dvh)] flex-col gap-2 overflow-y-auto overscroll-contain">
         {asides.map((aside) => <AsideCard key={aside.id} aside={aside} onDismiss={onDismiss} />)}
       </ul>

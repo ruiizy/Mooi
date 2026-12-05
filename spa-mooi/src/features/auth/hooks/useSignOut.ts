@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from '@tanstack/react-router';
 import { ROUTES } from '@/app/routes';
 import { signOut, signOutEverywhere } from '@/features/auth/lib/signOut';
 
@@ -22,7 +22,7 @@ export const useSignOut = (): UseSignOut => {
   const run = useCallback(
     (action: () => Promise<void>) => {
       setBusy(true);
-      void action().then(() => navigate(ROUTES.login, { replace: true }));
+      void action().then(() => navigate({ to: ROUTES.login, replace: true }));
     },
     [navigate],
   );

@@ -6,6 +6,8 @@ interface UseProjectBackups {
   backups: Backup[];
   hasMore: boolean;
   loading: boolean;
+  /** The first load finished (with or without an error). */
+  loaded: boolean;
   error: string | null;
   reload: () => void;
   loadMore: () => void;
@@ -17,6 +19,7 @@ export const useProjectBackups = (projectId: string | undefined, refreshKey: str
   const [pages, setPages] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
 
@@ -33,12 +36,12 @@ export const useProjectBackups = (projectId: string | undefined, refreshKey: str
         setError(null);
       })
       .catch((failure: Error) => { if (active) setError(failure.message); })
-      .finally(() => { if (active) setLoading(false); });
+      .finally(() => { if (active) { setLoading(false); setLoaded(true); } });
     return () => { active = false; };
   }, [projectId, refreshKey, revision, pages]);
 
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   const loadMore = useCallback(() => setPages((value) => value + 1), []);
 
-  return { backups, hasMore, loading, error, reload, loadMore };
+  return { backups, hasMore, loading, loaded, error, reload, loadMore };
 };

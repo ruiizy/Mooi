@@ -1,18 +1,46 @@
 # TODOs
 
-- [ ] Support child sessions
-- [ ] Needs attention phone view in providers account page
-- [ ] Microphone expiration
-- [ ] So times when I make production deployment it says fetching but it do not show more logs until I reload
-- [ ] Apply dnd in todos list with better pattern, about grabbing 1.5 secs in any place to enable in the row
-- [ ] The user admin dialog sucks in mobile since dialog allow scrolling with no sense and actions buttons are together
-- [ ] In changes show file name with extension just and as subtitle the full relative path and if you hover it you could see a tooltip with full path if you could not see entrierly as subtitle cause ellipsis
-- [ ] Files view, allowing editing files with plain text manually
+- [ ] Vista mobile correcta
+- [ ] Continuar correctamente y directamente en hijas
+- [ ] Full power agent
+- [ ] Subagentes
+- [ ] Ver correctamente las sesiones hijas
 - [ ] When you ask the chat for something and chat makes a deterministic deployment in dev session, the deployment set up message appears, and it should not appers cause that message is always when you are setting up the deployment with the agent from fisrt time (triggered from chat or from button)
-- [ ] Adjust at ui ux level properly the session context and 5 hour limit
+- [ ] Radix y Vaul
+- [ ] Motion
+- [ ] Navegación mal con tan stack router
+- [/] Doble aparición del elemento cuando se abre el keyboard como en la sesión, ya se hizo algo previamente así q tener en cuenta
+- [ ] Splash screen, vite pwa y local first con tanstsck query
+- [ ] Micrófono Pausa y evitar borrado en movil
+- [ ] Cuadro de texto menor en chat tras movimientos
+- [ ] Reordenar en mi projects view
+- [ ] Iconos pequeños
+- [ ] HOrario utc+1 en formato del cliente
+- [ ] Agregar nuevo proyecto, listado de busqueda libre con pestaña de mis proyectos, permite buscar cualquier repo publico de otro autor o privado con acceso, si no esta en mis personales antes de agregarlo a Mooi hace un fork
+- [ ] Listado de proyectos al crear la sesion por text input
+- [ ] Desvincular de Mooi proyecto
+- [ ] Soportar archivar proyectos
+- [ ] Esquinas blancas en favicon
+- [ ] So times when I make production deployment it says fetching but it do not show more logs until I reload
+- [ ] The user admin dialog sucks in mobile since dialog allow scrolling with no sense and actions buttons are together
 - [ ] Say how diff commits from main to previous release
-- [ ] Upgrade playwright
-- [ ] Shared deployments between some users
+- [x] Adjust at ui ux level properly the session context and 5 hour limit
+- [x] Ir hacia atrás tras crear sesión muestra creador de sesión en vez de vista sesiones
+- [x] Ajuste de context menú, tras ocultar el keyboard, caso de las fotos
+- [x] Reajustar la vista móvil en mooi
+- [x] Transiciones poco fluidas, poco fotogramas
+- [x] Transiciones inexistentes y carga lenta entre tabs
+- [x] Input texts ocultos por keyboard
+- [x] Refactor mobile
+- [x] Support child sessions
+- [x] Auto restart cuando rate limit
+- [x] Upgrade playwright
+- [x] Files view, allowing editing files with plain text manually
+- [x] In changes show file name with extension just and as subtitle the full relative path and if you hover it you could see a tooltip with full path if you could not see entrierly as subtitle cause ellipsis
+- [x] Needs attention phone view in providers account page
+- [x] Software Factory: clean up merged milestone branches (factory/<phase>/<milestone>) on GitHub
+- [x] Software Factory: run independent milestones in parallel using their depends front matter
+- [x] Software Factory: push notifications when a factory needs attention (milestone in attention, scope change to confirm, revoked sign-in), beyond the live badges
 - [x] Langfuse view over session, to debug
 - [x] Do not close session with proper refresh token after 30 days without connection
 - [x] Remove the legacy body refresh token transport (AUTH_LEGACY_BODY_TOKEN_ENABLED, LegacyRefreshRequest, legacyRefreshToken.ts) at least 30 days after the persistent-sessions release

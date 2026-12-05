@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { CornerDownLeft, LoaderCircle, Sparkles } from 'lucide-react';
+import { CornerDownLeft, Sparkles } from 'lucide-react';
 import type { AgentConnection } from '@/features/agents/types/AgentConnection';
 import type { PlatformAgentCopy } from '@/features/platform/types/PlatformAgentCopy';
 import type { PlatformChatRequest } from '@/features/platform/types/PlatformChatRequest';
@@ -7,8 +7,12 @@ import { useDictation } from '@/features/dictation/hooks/useDictation';
 import { DictationButton } from '@/features/dictation/components/DictationButton';
 import { AgentModelFields } from '@/features/sessions/components/AgentModelFields';
 import { useAgentModelChoice } from '@/features/sessions/hooks/useAgentModelChoice';
-import { Button } from '@/shared/components/Button';
-import { Modal } from '@/shared/components/Modal';
+import { Button } from '@/shared/components/actions/Button';
+import { Alert } from '@/shared/components/feedback/Alert';
+import { fieldControl } from '@/shared/components/forms/fieldStyles';
+import { TOUCH_QUERY } from '@/shared/hooks/mediaQueries';
+import { Dialog } from '@/shared/components/overlays/dialog/Dialog';
+import { cn } from '@/shared/utils/cn';
 
 interface PlatformAgentDialogProps {
   copy: PlatformAgentCopy;
@@ -26,7 +30,7 @@ interface PlatformAgentDialogProps {
   onSubmit: (request: PlatformChatRequest) => void;
 }
 
-/** Chooses the agent and the request that opens a platform chat; Enter submits, Shift+Enter breaks lines. */
+/** Chooses the agent and the request that opens a platform chat; Enter submits (Shift+Enter breaks lines), except on touch screens. */
 export const PlatformAgentDialog = ({ copy, projectName, connections, busy, error, optionalPrompt, suggestions = [],
   replaceNotice, buildMessage, onClose, onSubmit }: PlatformAgentDialogProps) => {
   const choice = useAgentModelChoice(true, connections);
@@ -43,33 +47,30 @@ export const PlatformAgentDialog = ({ copy, projectName, connections, busy, erro
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !window.matchMedia(TOUCH_QUERY).matches) {
       event.preventDefault();
       submit();
     }
   };
 
-  return <Modal open size="lg" onClose={busy ? () => undefined : onClose} title={copy.title}
+  return <Dialog open size="lg" onClose={onClose} dismissible={!busy} title={copy.title}
     description={`${projectName} · ${copy.description}`}
     footer={<>
       <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-      <Button variant="brand" onClick={submit} disabled={!valid || busy}>
-        {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-        {busy ? 'Starting…' : copy.action}
-      </Button>
+      <Button variant="brand" icon={Sparkles} loading={busy} onClick={submit} disabled={!valid}>{copy.action}</Button>
     </>}>
     <div className="flex flex-col gap-5 sm:gap-6">
       <AgentModelFields choice={choice} onLeave={onClose} />
 
       {/* On phones the request comes first: it is what the dialog is for, the agent defaults rarely change. */}
       {connections.length > 0 ? <label className="flex flex-col gap-2 max-sm:order-first">
-        <span className="text-xs font-medium text-ink-muted">{copy.label}</span>
-        <div className="rounded-xl border border-line bg-surface-2 transition focus-within:border-brand/50">
+        <span className="text-footnote font-medium text-ink-muted">{copy.label}</span>
+        <div className={cn(fieldControl, 'px-0 has-[textarea:focus]:border-brand/60 has-[textarea:focus]:ring-4 has-[textarea:focus]:ring-brand/12')}>
           <textarea ref={promptRef} autoFocus rows={5} value={prompt} disabled={busy} onChange={(event) => setPrompt(event.target.value)}
-            onKeyDown={onKeyDown} placeholder={copy.placeholder} maxLength={20000}
-            className="block min-h-28 w-full resize-y bg-transparent p-3.5 text-sm leading-6 sm:min-h-32 text-ink placeholder:text-ink-subtle focus:outline-none disabled:opacity-60" />
-          <div className="flex items-center justify-between gap-3 border-t border-line py-1.5 pr-1.5 pl-3.5 text-[11px] text-ink-subtle">
-            <span className="inline-flex items-center gap-1.5 pointer-coarse:invisible"><CornerDownLeft className="size-3.5" />Enter to start · Shift+Enter for a new line</span>
+            onKeyDown={onKeyDown} placeholder={copy.placeholder} maxLength={20000} enterKeyHint="enter"
+            className="block min-h-28 w-full resize-y overscroll-contain bg-transparent p-3.5 text-input text-ink placeholder:text-ink-subtle focus:outline-none disabled:opacity-60 sm:min-h-32" />
+          <div className="flex items-center justify-between gap-3 border-t border-line py-1.5 pr-1.5 pl-3.5 text-caption text-ink-subtle">
+            <span className="inline-flex min-w-0 items-center gap-1.5 touch:invisible"><CornerDownLeft className="size-3.5 shrink-0" /><span className="truncate">Enter to start · Shift+Enter for a new line</span></span>
             <span className="inline-flex items-center gap-2">
               <span className="tabular-nums">{prompt.length > 0 ? prompt.length : ''}</span>
               <DictationButton field={promptRef} dictation={dictation} disabled={busy} className="size-8" />
@@ -78,14 +79,14 @@ export const PlatformAgentDialog = ({ copy, projectName, connections, busy, erro
         </div>
         {suggestions.length > 0 && prompt.length === 0 ? <div className="flex flex-wrap gap-2 pt-1">
           {suggestions.map((suggestion) => <button key={suggestion} type="button" onClick={() => setPrompt(suggestion)}
-            className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink-muted transition hover:border-line-strong hover:text-ink focus-visible:outline-2 focus-visible:outline-brand">
+            className="min-h-11 max-w-full rounded-full border border-line bg-surface px-3.5 py-2 text-left text-footnote font-semibold text-ink-muted transition active:scale-[0.97] hover-device:hover:border-line-strong hover-device:hover:text-ink focus-visible:outline-2 focus-visible:outline-brand">
             {suggestion}
           </button>)}
         </div> : null}
       </label> : null}
 
-      {replaceNotice ? <p className="rounded-control bg-surface-2 px-3.5 py-2.5 text-xs leading-relaxed text-ink-muted">{replaceNotice}</p> : null}
-      {error ? <p role="alert" className="rounded-control border border-danger/30 bg-danger-soft px-4 py-2.5 text-sm text-danger">{error}</p> : null}
+      {replaceNotice ? <Alert tone="info">{replaceNotice}</Alert> : null}
+      {error ? <Alert tone="danger">{error}</Alert> : null}
     </div>
-  </Modal>;
+  </Dialog>;
 };

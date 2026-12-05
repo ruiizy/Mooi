@@ -23,7 +23,7 @@ export const AsideCard = ({ aside, onDismiss }: AsideCardProps) => (
       <button type="button" onClick={() => onDismiss(aside.id)}
         aria-label={aside.status === 'answering' ? 'Cancel side question' : 'Dismiss side question'}
         title={aside.status === 'answering' ? 'Cancel' : 'Dismiss'}
-        className="-mt-0.5 -mr-1 flex size-8 shrink-0 items-center justify-center rounded-full text-ink-subtle transition hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
+        className="-mt-0.5 -mr-1 flex size-8 shrink-0 items-center justify-center rounded-full text-ink-subtle transition hover-device:hover:bg-surface hover-device:hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
         <X className="size-4" aria-hidden="true" />
       </button>
     </div>

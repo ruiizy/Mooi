@@ -4,6 +4,7 @@ import { MessageImageGrid } from './MessageImageGrid';
 import { NoticeItem } from './NoticeItem';
 import { TurnBlocks } from './TurnBlocks';
 import { TurnFooter } from '@/features/sessions/components/chat/TurnFooter';
+import { turnText } from '@/features/sessions/lib/transcript/visibleEntries';
 import type { AgentCapabilities } from '@/features/sessions/types/AgentCapabilities';
 import type { TranscriptEntry } from '@/features/sessions/types/TranscriptEntry';
 import { AgentProviderIcon } from '@/features/agents/components/AgentProviderIcon';
@@ -29,8 +30,8 @@ interface ChatMessageItemProps {
 export const ChatMessageItem = memo(function ChatMessageItem({ sessionId, entry, provider, providerLabel, capabilities, live }:ChatMessageItemProps) {
   if (entry.kind === 'error') {
     return (
-      <li className="flex animate-fade-up items-start gap-2.5 rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-sm leading-relaxed text-danger">
-        <CircleAlert className="mt-0.5 size-4 shrink-0" />
+      <li data-settle className="flex animate-fade-up items-start gap-2.5 rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-callout text-danger">
+        <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
         <span className="min-w-0 flex-1 break-words">{entry.text}</span>
       </li>
     );
@@ -42,35 +43,35 @@ export const ChatMessageItem = memo(function ChatMessageItem({ sessionId, entry,
 
   if (entry.kind === 'user') {
     return (
-      <li className="flex animate-fade-up flex-col items-end gap-1.5">
+      <li data-settle className="flex animate-fade-up flex-col items-end gap-1.5">
         {entry.images.length > 0 ? <MessageImageGrid sessionId={sessionId} images={entry.images} /> : null}
         {entry.text ? (
-          <p className="max-w-[95%] break-words rounded-[18px] rounded-br-[6px] border border-brand/15 bg-brand-soft px-4 py-3 text-[15px] leading-relaxed whitespace-pre-wrap text-ink sm:max-w-[85%] sm:px-5 sm:py-3.5">
+          <p className="max-w-[95%] break-words rounded-[18px] rounded-br-[6px] border border-brand/15 bg-brand-soft px-4 py-3 text-body whitespace-pre-wrap text-ink sm:max-w-[85%] sm:px-5 sm:py-3.5">
             {entry.text}
           </p>
         ) : null}
-        <span className="font-mono text-[10.5px] text-ink-subtle">{formatTime(entry.at)}</span>
+        <span className="text-caption text-ink-subtle tabular-nums">{formatTime(entry.at)}</span>
       </li>
     );
   }
 
   return (
-    <li className="flex animate-fade-up gap-2 sm:gap-4">
+    <li data-settle className="flex animate-fade-up gap-2 sm:gap-4">
       <span aria-hidden className="hidden size-7 shrink-0 items-center justify-center rounded-lg border border-line bg-surface shadow-card sm:flex">
         <AgentProviderIcon provider={provider} className="size-4" />
       </span>
 
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-2">
-          <span className="text-[13px] font-semibold text-ink">{providerLabel}</span>
-          <span className="font-mono text-[10.5px] text-ink-subtle">{formatTime(entry.at)}</span>
+          <span className="text-footnote font-semibold text-ink">{providerLabel}</span>
+          <span className="text-caption text-ink-subtle tabular-nums">{formatTime(entry.at)}</span>
         </p>
 
         <div className="mt-1.5 flex flex-col gap-3">
           <TurnBlocks sessionId={sessionId} blocks={entry.blocks} showThinking={capabilities.thinking} live={live} since={entry.at} />
         </div>
 
-        {entry.result ? <TurnFooter result={entry.result} showCost={capabilities.cost} /> : null}
+        {entry.result ? <TurnFooter result={entry.result} showCost={capabilities.cost} text={turnText(entry)} /> : null}
       </div>
     </li>
   );

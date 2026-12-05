@@ -10,6 +10,7 @@ export const useProductionDeployments = (enabled: boolean) => {
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const removed = useRef(new Set<string>());
@@ -32,7 +33,7 @@ export const useProductionDeployments = (enabled: boolean) => {
       } catch (failure) {
         if (active) setError((failure as Error).message);
       } finally {
-        if (active) setLoading(false);
+        if (active) { setLoading(false); setLoaded(true); }
       }
     };
     setLoading(true);
@@ -59,7 +60,7 @@ export const useProductionDeployments = (enabled: boolean) => {
     }
   }, [loading, hasMore, page]);
 
-  return { deployments, loading, error, hasMore, loadMore,
+  return { deployments, loading, loaded, error, hasMore, loadMore,
     remove: (operationId: string) => { removed.current.add(operationId); setDeployments((current) => current.filter((item) => item.operationId !== operationId)); },
     reload: () => setRevision((value) => value + 1) };
 };

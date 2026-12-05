@@ -33,10 +33,11 @@ import secrets
 import signal
 import tempfile
 import time
+import unicodedata
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -56,7 +57,17 @@ from pydantic import (
     model_validator,
 )
 
-from mic_sessions.shared import images, mooi, previews, traces, workspaces
+from mic_sessions.shared import (
+    context_handover,
+    conventional_commits,
+    factory_prompts,
+    images,
+    mooi,
+    previews,
+    traces,
+    usage_limits,
+    workspaces,
+)
 from mic_sessions.shared.agents import (
     PROVIDERS,
     RECOVERABLE_DETAIL,
@@ -127,6 +138,10 @@ EVENT_MERGE_COMPLETED = "merge.completed"
 EVENT_SESSION_QUEUE = "session.queue"
 # Messages a chat holds at most while its agent is busy.
 _QUEUE_LIMIT = 20
+# The agent opened another session from this one (see `agent_open_session`).
+EVENT_SESSION_OPENED = "session.opened"
+# A turn stopped on spent provider usage limits, or that wait ended (see `_watch_limits`).
+EVENT_SESSION_LIMITS = "session.limits"
 
 # --- wire contracts ---------------------------------------------------------------------------
 
@@ -244,6 +259,10 @@ class CreateSessionRequest(BaseModel):
     kind: SessionKind = "session"
     # Delivered as the first user message once the agent is ready, exactly as if the user sent it.
     initialMessage: str | None = Field(default=None, min_length=1, max_length=100_000)
+    # Context percent at which a plain session hands its work over (see `_watch_context`): omitted is the
+    # platform's default for the provider, null turns it off.
+    contextHandover: int | None = Field(default=None, ge=context_handover.MIN_PERCENT,
+                                        le=context_handover.MAX_PERCENT)
 
 
 class ProductionSnapshot(BaseModel):
@@ -547,6 +566,8 @@ class SessionPayload(BaseModel):
     capabilities: dict[str, bool]
     model: str
     effort: str | None
+    # Context percent at which the session hands its work over; None is off (and always for other chats).
+    contextHandover: int | None = None
     deployment: DeploymentSnapshot
     deploymentSetup: DeploymentSetup | None = None
     deploymentConfigured: bool = False
@@ -557,6 +578,14 @@ class SessionPayload(BaseModel):
     recoverable: bool = False
     # Messages queued while the agent was busy, oldest first.
     queue: list[QueuedMessagePayload] = Field(default_factory=list)
+    # Set when the project's Software Factory runs this session (see `FactoryBinding`).
+    factory: dict[str, Any] | None = None
+    # What the session is for, when the agent that opened it named it; null for sessions a player opened.
+    title: str | None = None
+    # The session whose agent opened this one (see `SessionOrigin`); null for sessions a player opened.
+    origin: dict[str, Any] | None = None
+    # Set while a turn stopped on spent provider usage limits waits for them to renew (see `LimitsWait`).
+    limitsWait: dict[str, Any] | None = None
 
 
 class SessionsResponse(BaseModel):
@@ -615,6 +644,17 @@ class UpdateSessionConfigurationRequest(BaseModel):
     # null effort, which is how clients select a model with no effort setting.
     model: str | None = Field(default=None, min_length=1, max_length=120)
     effort: str | None = Field(default=None, max_length=40)
+    # Plain sessions only; null turns the handover off.
+    contextHandover: int | None = Field(default=None, ge=context_handover.MIN_PERCENT,
+                                        le=context_handover.MAX_PERCENT)
+
+
+class ContextHandoverRequest(BaseModel):
+    percent: int | None = Field(default=None, ge=context_handover.MIN_PERCENT, le=context_handover.MAX_PERCENT)
+
+
+class LimitsResumeRequest(BaseModel):
+    autoResume: bool
 
 
 class SendMessageResponse(BaseModel):
@@ -748,6 +788,57 @@ class SuggestedCommit:
     workspace_revision: str
 
 
+@dataclass(frozen=True)
+class FactoryBinding:
+    """What a session does for its project's Software Factory: its chat, or one step of the loop.
+    Factory sessions stay plain sessions (`kind="session"`): every session feature keeps working."""
+
+    factory_id: UUID
+    # chat · architect · planner · builder · tester · merger · analyst
+    role: str
+    step_id: UUID | None = None
+    phase_id: str | None = None
+    milestone_id: str | None = None
+
+    def as_payload(self) -> dict[str, Any]:
+        return {"factoryId": str(self.factory_id), "role": self.role,
+                "stepId": str(self.step_id) if self.step_id else None,
+                "phaseId": self.phase_id, "milestoneId": self.milestone_id}
+
+
+@dataclass(frozen=True)
+class SessionOrigin:
+    """The session whose agent opened this one. The link outlives its origin: a closed origin still
+    names its branch, so the lineage reads the same before and after it closes."""
+
+    session_id: UUID
+    branch: str
+
+    def as_payload(self) -> dict[str, Any]:
+        return {"sessionId": str(self.session_id), "branch": self.branch}
+
+
+@dataclass(frozen=True)
+class LimitsWait:
+    """A turn stopped because the provider's usage limits ran out. With `auto_resume` (the default) the
+    platform continues the conversation by itself at `resume_at`, once the spent windows renew."""
+
+    # When the last spent window renews (epoch seconds); None when the provider did not say.
+    resets_at: float | None
+    resume_at: float
+    auto_resume: bool = True
+
+    def as_payload(self) -> dict[str, Any]:
+        return {"resetsAt": self.resets_at, "resumeAt": self.resume_at, "autoResume": self.auto_resume}
+
+    @classmethod
+    def from_payload(cls, data: Any) -> LimitsWait | None:
+        if not isinstance(data, dict):
+            return None
+        return cls(usage_limits.reset_epoch(data.get("resetsAt")), float(data["resumeAt"]),
+                   bool(data.get("autoResume", True)))
+
+
 @dataclass
 class Session:
     """One live pairing of player, project, provider and workspace.
@@ -826,6 +917,23 @@ class Session:
     usage_signature: tuple[Any, ...] | None = None
     # Latest agent-written title, valid only while the complete working tree still matches.
     suggested_commit: SuggestedCommit | None = None
+    # The Software Factory runs this session; None for every chat a player opened themselves.
+    factory: FactoryBinding | None = None
+    # Set when another session's agent opened this one, with the title it gave the task.
+    origin: SessionOrigin | None = None
+    title: str | None = None
+    # Context percent at which a plain session hands its work over (see `_watch_context`); None is off.
+    context_handover: int | None = None
+    # False once this conversation's handover started; clearing, compacting or a new percent arm it again.
+    context_handover_armed: bool = True
+    context_handover_task: asyncio.Task[None] | None = None
+    # The fresh conversation that resolves the conflicts of a merge the agent asked for, once scheduled.
+    conflict_resolution_task: asyncio.Task[None] | None = None
+    # Set exactly while the session is READY, so a waiter wakes at the end of a turn without polling.
+    ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    # The turn stopped on spent provider limits (see `_watch_limits`); its timer resumes it at the renewal.
+    limits_wait: LimitsWait | None = None
+    limits_task: asyncio.Task[None] | None = None
 
     def to_payload(self) -> SessionPayload:
         descriptor = describe(self.provider)
@@ -854,6 +962,7 @@ class Session:
             capabilities=adapter.capabilities.as_payload(),
             model=self.config.model,
             effort=self.config.effort,
+            contextHandover=self.context_handover,
             deployment=self.deployment,
             deploymentSetup=self.deployment_setup,
             deploymentConfigured=self.deployment_configured,
@@ -861,6 +970,10 @@ class Session:
             baseCommit=self.base_commit or None,
             recoverable=self.status == STATUS_FAILED and _recoverable(self),
             queue=[message.payload() for message in self.queue],
+            factory=self.factory.as_payload() if self.factory is not None else None,
+            title=self.title,
+            origin=self.origin.as_payload() if self.origin is not None else None,
+            limitsWait=self.limits_wait.as_payload() if self.limits_wait is not None else None,
         )
 
 
@@ -1021,6 +1134,7 @@ def record(session: Session, type_: str, data: dict[str, Any]) -> Event:
     previous_status = session.status
     if type_ == "message.user":
         session.turn_id = uuid4().hex
+        session.limits_wait = None  # Whoever sent it (the user, the platform's resume) ends the wait.
     if type_ == EVENT_SESSION_STATUS and data.get("status") == STATUS_FAILED:
         data = {**data, "recoverable": _recoverable(session)}
     event = session.log.append(type_, {**data, "turnId": session.turn_id})
@@ -1037,6 +1151,7 @@ def record(session: Session, type_: str, data: dict[str, Any]) -> Event:
         if session.status in (STATUS_FAILED, "closed"):
             session.interactions.clear()
             session.pending = None
+            session.limits_wait = None
     elif type_ in (EVENT_PERMISSION_REQUEST, EVENT_QUESTION_REQUEST):
         kind = PENDING_KIND_PERMISSION if type_ == EVENT_PERMISSION_REQUEST else PENDING_KIND_QUESTION
         session.status = STATUS_WAITING
@@ -1059,12 +1174,17 @@ def record(session: Session, type_: str, data: dict[str, Any]) -> Event:
         session.usage = {**session.usage, "context": None}
         session.platform_briefed = False
         session.deployment_setup = None
+        session.context_handover_armed = True
+        session.limits_wait = None  # Nothing is left to continue.
+    elif type_ == EVENT_SESSION_LIMITS:
+        session.limits_wait = LimitsWait.from_payload(data.get("wait"))
     elif type_ == EVENT_DEPLOYMENT_SETUP:
         session.deployment_setup = data.get("state")
     elif type_ == EVENT_DEPLOYMENT_CONFIGURED:
         session.deployment_configured = bool(data.get("configured"))
     elif type_ == EVENT_SESSION_COMPACTION and data.get("phase") == "completed":
         session.platform_briefed = False
+        session.context_handover_armed = True
     elif type_ == EVENT_SESSION_CONFIGURATION:
         if data.get("model") and data["model"] != session.config.model:
             session.usage = {**session.usage, "context": None}
@@ -1072,14 +1192,207 @@ def record(session: Session, type_: str, data: dict[str, Any]) -> Event:
             model=str(data.get("model") or session.config.model),
             effort=data.get("effort"),
         )
+        if "contextHandover" in data:
+            session.context_handover = data["contextHandover"]
+            session.context_handover_armed = True
 
+    if session.status == STATUS_READY:
+        session.ready.set()
+    else:
+        session.ready.clear()
     _observe_changes(session, type_, data)
     if type_ in _SUMMARY_EVENTS or (type_ == "session.usage"
                                     and _usage_signature(session.usage) != session.usage_signature):
         _announce(session)
-    if session.status == STATUS_READY and previous_status != STATUS_READY:
-        _schedule_queue(session)  # Each turn's end hands the agent the next queued message.
+    if session.factory is not None:
+        _notify_observers(session, type_, data)
+    if type_ in ("session.usage", EVENT_SESSION_CONFIGURATION):
+        _watch_context(session)
+    if type_ == EVENT_TURN_RESULT:
+        _watch_limits(session, data)
+    if session.limits_wait is None and session.limits_task is not None:
+        _cancel_limits_resume(session)
+    if session.status == STATUS_READY and (previous_status != STATUS_READY or type_ == EVENT_SESSION_LIMITS):
+        _schedule_queue(session)  # Each turn's end, or a usage-limits wait's, hands over the next queued message.
     return event
+
+
+# --- context handover ----------------------------------------------------------------------------
+#
+# A plain session configured with a context percent hands its work over once its context crosses it.
+# The watcher is the fold itself: one comparison per usage event, no polling. Crossing interrupts the
+# running turn and sends the handover brief as a priority message (see `shared/context_handover.py`).
+
+# How long a platform brief waits for the interrupted turn to end before giving up.
+_TURN_END_WAIT_SECONDS = 180.0
+
+
+def _watch_context(session: Session) -> None:
+    threshold = session.context_handover
+    context = session.usage.get("context")
+    percent = context.get("percent") if isinstance(context, dict) else None
+    if (threshold is None or not session.context_handover_armed or session.closing
+            or session.kind != "session" or session.factory is not None
+            or not isinstance(percent, int | float) or percent < threshold
+            or (session.context_handover_task is not None and not session.context_handover_task.done())):
+        return
+    session.context_handover_armed = False
+    session.context_handover_task = _spawn(session, _hand_over_context(session, threshold, float(percent)))
+    # The handover holds the queue (see `_queue_held`); whatever happened, the queue resumes after it.
+    session.context_handover_task.add_done_callback(lambda _: _schedule_queue(session))
+
+
+async def _hand_over_context(session: Session, threshold: int, percent: float) -> None:
+    record(session, "agent.activity", {
+        "kind": "context_handover",
+        "description": f"Context reached {round(percent)}% (handover at {threshold}%): Mooi asks the agent "
+                       "to wrap up and leave a progress file for the next conversation.",
+    })
+
+    async def deliver() -> None:
+        caller = await _agent_caller(session)
+        if caller is not None:
+            await _prepare_and_deliver(session, caller, context_handover.handover_message(percent, threshold))
+
+    await _after_turn(session, deliver, "context handover")
+
+
+async def _after_turn(session: Session, action: Callable[[], Awaitable[None]], what: str, *,
+                      grace_seconds: float = 0.0) -> None:
+    """Runs `action` (a platform brief for the agent) at the first READY, under the operation lock like
+    any message. The running turn gets `grace_seconds` to end on its own; then it is interrupted (again
+    if the user started another meanwhile)."""
+    loop = asyncio.get_running_loop()
+    if grace_seconds and not session.ready.is_set():
+        with suppress(TimeoutError):
+            await asyncio.wait_for(session.ready.wait(), grace_seconds)
+    deadline = loop.time() + _TURN_END_WAIT_SECONDS
+    interrupted: str | None = None
+    while not session.closing:
+        async with session.operation_lock:
+            if session.closing or session.status in (STATUS_FAILED, "closed"):
+                return
+            if session.status == STATUS_READY and session.deployment.state != "starting":
+                try:
+                    await action()
+                except ApiException:
+                    pass  # A failed delivery is already recorded on the session.
+                except Exception:
+                    LOG.warning("Session %s could not send its %s", session.id, what, exc_info=True)
+                    record(session, "error", {"message": f"The {what} could not be sent to the agent."})
+                return
+            if session.status in (STATUS_WORKING, STATUS_WAITING) and session.turn_id != interrupted:
+                interrupted = session.turn_id
+                try:
+                    await _runtime(session).interrupt()
+                except Exception:
+                    LOG.warning("Session %s could not interrupt its turn for the %s", session.id, what, exc_info=True)
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            LOG.warning("Session %s gave up its %s: the turn did not end in time", session.id, what)
+            record(session, "error", {"message": f"The {what} could not interrupt the agent in time."})
+            return
+        if session.ready.is_set():
+            await asyncio.sleep(min(1.0, remaining))  # READY but a deployment is starting.
+        else:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(session.ready.wait(), remaining)
+
+
+# --- usage limits resume --------------------------------------------------------------------------
+#
+# A turn of a plain session or a platform chat that fails on spent provider limits (the quota KPI every
+# adapter reports before its turn result) waits for them to renew: one timer per wait, set at the renewal
+# the provider announced, sends the resume brief like any message. No polling: a still spent account just
+# fails the resumed turn, which arms the next wait. Factory sessions pause and resume through their runner.
+
+# Provider and server clocks differ slightly: resuming a little after the announced renewal avoids a
+# resumed turn that fails on the very limit that was about to reset.
+_LIMITS_RESUME_MARGIN_SECONDS = 30.0
+# When the provider announced no future renewal, the wait tries again after this long.
+_LIMITS_RETRY_SECONDS = 600.0
+# A deployment start holds the session: the resume tries again shortly after.
+_LIMITS_BUSY_RETRY_SECONDS = 30.0
+_LIMITS_RESUME_MESSAGE = (
+    "[Mooi] The provider's usage limits ran out during your last turn and have renewed now. Continue the "
+    "task exactly where you stopped, without repeating work already done; check the working tree first if "
+    "you are unsure what your last step left behind.")
+
+
+def _watch_limits(session: Session, data: dict[str, Any]) -> None:
+    if data.get("terminalReason") != "error" or session.factory is not None or session.closing:
+        return
+    spent, reset = usage_limits.exhausted(session.usage.get("quota"))
+    if not spent:
+        return
+    now = time.time()
+    resume_at = reset + _LIMITS_RESUME_MARGIN_SECONDS if reset is not None and reset > now \
+        else now + _LIMITS_RETRY_SECONDS
+    record(session, EVENT_SESSION_LIMITS, {"wait": LimitsWait(reset, resume_at).as_payload()})
+    _schedule_limits_resume(session)
+
+
+def _schedule_limits_resume(session: Session) -> None:
+    _cancel_limits_resume(session)
+    wait = session.limits_wait
+    if wait is not None and wait.auto_resume and not session.closing:
+        session.limits_task = _spawn(session, _resume_after_limits(session, wait))
+
+
+def _cancel_limits_resume(session: Session) -> None:
+    """The resume itself ends its wait by sending the message: never cancel it from inside."""
+    task, session.limits_task = session.limits_task, None
+    if task is not None and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def _resume_after_limits(session: Session, wait: LimitsWait) -> None:
+    await asyncio.sleep(max(0.0, wait.resume_at - time.time()))
+    async with session.operation_lock:
+        if session.closing or session.limits_wait is not wait:
+            return
+        if session.deployment.state == "starting":
+            record(session, EVENT_SESSION_LIMITS, {"wait": LimitsWait(
+                wait.resets_at, time.time() + _LIMITS_BUSY_RETRY_SECONDS).as_payload()})
+            _schedule_limits_resume(session)
+            return
+        if session.status != STATUS_READY:
+            record(session, EVENT_SESSION_LIMITS, {"wait": None})
+            return
+        record(session, "agent.activity", {
+            "kind": "limits_resumed",
+            "description": "The provider's usage limits renewed: Mooi continues the conversation.",
+        })
+        try:
+            caller = await _agent_caller(session)
+            if caller is None:
+                raise RuntimeError("the session has no caller to act for")
+            await _prepare_and_deliver(session, caller, _LIMITS_RESUME_MESSAGE)
+        except ApiException:
+            pass  # A failed delivery is already recorded on the session.
+        except Exception:
+            LOG.warning("Session %s could not resume after its usage limits", session.id, exc_info=True)
+            record(session, "error", {"message": "The conversation could not resume by itself after the usage "
+                                                 "limits renewed. Send a message to continue."})
+        if session.limits_wait is wait:
+            record(session, EVENT_SESSION_LIMITS, {"wait": None})
+
+
+# Callbacks of the Software Factory orchestrator, told about every event its sessions record (after the
+# fold applied it). They must be quick and never block: they only wake the runner waiting on the session.
+_observers: list[Callable[[Session, str, dict[str, Any]], None]] = []
+
+
+def observe(callback: Callable[[Session, str, dict[str, Any]], None]) -> None:
+    _observers.append(callback)
+
+
+def _notify_observers(session: Session, type_: str, data: dict[str, Any]) -> None:
+    for callback in _observers:
+        try:
+            callback(session, type_, data)
+        except Exception:
+            LOG.exception("A session observer failed on %s", type_)
 
 
 def _record_event(session: Session, event: AgentEvent) -> Event:
@@ -1326,8 +1639,10 @@ async def create_session(
     return (await _open_session(body, caller)).to_payload()
 
 
-async def _open_session(body: CreateSessionRequest, caller: Caller) -> Session:
-    """Opens any chat, from the UI or handed over by another chat's agent: the same path either way."""
+async def _open_session(body: CreateSessionRequest, caller: Caller, factory: FactoryBinding | None = None,
+                        origin: SessionOrigin | None = None, title: str | None = None) -> Session:
+    """Opens any chat, from the UI, handed over or opened by another chat's agent or run by the Software
+    Factory: the same path every time."""
     descriptor = describe(body.provider)
     registry = get_registry()
     # No adapter requested (an agent's handover, an older client) is the platform's default adapter.
@@ -1358,6 +1673,12 @@ async def _open_session(body: CreateSessionRequest, caller: Caller) -> Session:
     session.config = config
     session.adapter = adapter.id
     session.agent_caller = caller
+    session.factory = factory
+    session.origin = origin
+    session.title = title
+    if body.kind == "session" and factory is None:
+        session.context_handover = body.contextHandover if "contextHandover" in body.model_fields_set \
+            else descriptor.configuration(adapter.id).get("defaultContextHandover")
     project = await mooi.fetch_project(caller, body.projectId)
     session.project_full_name = project.full_name
     session.base_branch = project.default_branch
@@ -1382,12 +1703,13 @@ async def _provision(session: Session, caller: Caller, project: mooi.Project,
         session.base_branch = project.default_branch
 
         _record_status(session, STATUS_PROVISIONING, f"Loading {descriptor.label} and repository credentials")
-        credential, github_token = await asyncio.gather(
+        credential, github_token, identity = await asyncio.gather(
             mooi.fetch_agent_credential(caller, str(session.connection_id)),
             mooi.fetch_github_token(caller),
+            mooi.fetch_github_identity(caller),
         )
         _record_status(session, STATUS_PROVISIONING, f"Cloning {project.full_name}")
-        workspace = await workspaces.create_workspace(project, session.id, session.branch, github_token)
+        workspace = await workspaces.create_workspace(project, session.id, session.branch, github_token, identity)
         session.workspace = workspace.path
         session.base_commit = workspace.base_commit
         _sync_deployment_configured(session)
@@ -1568,7 +1890,7 @@ EVENT_PROJECT_TODOS = "project.todos"
 _SUMMARY_EVENTS = frozenset({
     EVENT_SESSION_STATUS, EVENT_PERMISSION_REQUEST, EVENT_QUESTION_REQUEST, EVENT_PERMISSION_RESOLVED,
     EVENT_QUESTION_RESOLVED, EVENT_TURN_RESULT, EVENT_SESSION_CONFIGURATION, EVENT_SESSION_CLEARED,
-    EVENT_DEPLOYMENT_UPDATED, "deployment.setup", "deployment.configured", "merge.completed",
+    EVENT_DEPLOYMENT_UPDATED, "deployment.setup", "deployment.configured", "merge.completed", EVENT_SESSION_LIMITS,
 })
 
 
@@ -1888,9 +2210,18 @@ def _publish_queue(session: Session) -> None:
                                                        for message in session.queue]})
 
 
+def _queue_held(session: Session) -> bool:
+    """Platform work goes first: a usage-limits wait (its resume continues the stopped turn, and a queued
+    message would only fail on the spent limits) and a pending platform brief (context handover, agentic
+    merge) hold the queue; it drains again once their turn ends or the wait is over."""
+    return session.limits_wait is not None or any(
+        task is not None and not task.done() and task is not asyncio.current_task()
+        for task in (session.context_handover_task, session.conflict_resolution_task))
+
+
 def _schedule_queue(session: Session) -> None:
     """Starts delivering the next queued message once the agent is free, unless a delivery is on its way."""
-    if not session.queue or not _accepts_message(session):
+    if not session.queue or not _accepts_message(session) or _queue_held(session):
         return
     if session.queue_task is not None and not session.queue_task.done():
         return
@@ -1906,7 +2237,7 @@ async def _drain_queue(session: Session) -> None:
     try:
         async with session.operation_lock:
             runtime = session.runtime
-            if not session.queue or not _accepts_message(session) or runtime is None:
+            if not session.queue or not _accepts_message(session) or runtime is None or _queue_held(session):
                 return
             try:
                 caller = await _agent_caller(session)
@@ -1920,7 +2251,7 @@ async def _drain_queue(session: Session) -> None:
                 record(session, "error",
                        {"message": "The queued message could not be sent yet. It stays queued."})
                 return
-            if not session.queue or not _accepts_message(session):
+            if not session.queue or not _accepts_message(session) or _queue_held(session):
                 return
             message = session.queue.pop(0)
             _publish_queue(session)
@@ -2062,9 +2393,11 @@ async def update_session_configuration(
 
         changed_fields = body.model_fields_set
         if not changed_fields:
-            raise ApiException.bad_request("Provide a model or effort to change")
+            raise ApiException.bad_request("Provide a model, effort or context handover to change")
         if "model" in changed_fields and body.model is None:
             raise ApiException.bad_request("Model cannot be null")
+        if "contextHandover" in changed_fields and (session.kind != "session" or session.factory is not None):
+            raise ApiException.bad_request("Only a development session hands over its context")
 
         model = body.model if "model" in changed_fields else session.config.model
         effort = body.effort if "effort" in changed_fields else (
@@ -2074,8 +2407,46 @@ async def update_session_configuration(
         # Never touch a running turn or a runtime still being provisioned.
         # send_message applies the latest selection under this same lock.
         _touch(session)
-        _record_event(session, session_configuration(candidate.model, candidate.effort))
+        event = session_configuration(candidate.model, candidate.effort)
+        if "contextHandover" in changed_fields:
+            event["data"]["contextHandover"] = body.contextHandover
+        _record_event(session, event)
         return session.to_payload()
+
+
+@router.get("/sessions/{session_id}/context-handover/agent")
+async def agent_context_handover(session_id: UUID, request: Request) -> ContextHandoverRequest:
+    session, _ = await _agent_access(session_id, request, "session")
+    return ContextHandoverRequest(percent=session.context_handover)
+
+
+@router.put("/sessions/{session_id}/context-handover/agent")
+async def agent_save_context_handover(session_id: UUID, request: Request,
+                                      body: ContextHandoverRequest) -> ContextHandoverRequest:
+    """The chat's side of the composer's setting: the same configuration event, live on every view."""
+    session, _ = await _agent_access(session_id, request, "session")
+    if session.factory is not None:
+        raise ApiException.not_found("Not found")
+    event = session_configuration(session.config.model, session.config.effort)
+    event["data"]["contextHandover"] = body.percent
+    _touch(session)
+    _record_event(session, event)
+    return ContextHandoverRequest(percent=session.context_handover)
+
+
+@router.put("/sessions/{session_id}/limits-resume")
+async def update_limits_resume(session_id: UUID, body: LimitsResumeRequest,
+                               caller: Annotated[Caller, Depends(current_caller)]) -> SessionPayload:
+    """The limit notice's checkbox: whether the stopped turn continues by itself once the limits renew."""
+    session = get_registry().get_for(caller, session_id)
+    wait = session.limits_wait
+    if wait is None or session.closing:
+        raise ApiException.conflict("The session is not waiting for its usage limits")
+    session.agent_caller = caller  # The resume acts for whoever chose it last.
+    if wait.auto_resume != body.autoResume:
+        record(session, EVENT_SESSION_LIMITS, {"wait": replace(wait, auto_resume=body.autoResume).as_payload()})
+        _schedule_limits_resume(session)
+    return session.to_payload()
 
 
 @router.post("/sessions/{session_id}/interrupt", status_code=status.HTTP_202_ACCEPTED)
@@ -2387,13 +2758,15 @@ async def save_file_content(
 # --- merge into the default branch -------------------------------------------------------------
 
 
-def _require_mergeable(session: Session) -> None:
-    """Merging reads the whole working tree, so no turn, question or deployment may be mid-flight."""
+def _require_mergeable(session: Session, *, by_agent: bool = False) -> None:
+    """Merging reads the whole working tree, so no turn, question or deployment may be mid-flight. The
+    one turn allowed is the agent's own when it merges: it stops editing to call the merge."""
     if session.kind in _PLATFORM_KINDS:
         raise ApiException.conflict("Platform chats publish their documents after a successful test")
     if session.workspace == _UNSET_PATH:
         raise ApiException.conflict("The workspace is still being prepared")
-    if (session.status != STATUS_READY or session.closing or session.pending is not None
+    turn_done = session.status == STATUS_WORKING if by_agent else session.status == STATUS_READY
+    if (not turn_done or session.closing or session.pending is not None
             or session.deployment.state == "starting"):
         raise ApiException.conflict("Wait for the agent to finish before merging")
 
@@ -2423,10 +2796,16 @@ async def _current_suggested_commit(session: Session, preferences: dict) -> str 
     return suggestion.message
 
 
-def _conflict_prompt(session: Session, preview: workspaces.MergePreview) -> str:
+def _conflict_prompt(session: Session, preview: workspaces.MergePreview, merge_title: str | None = None) -> str:
+    """The brief of a fresh conversation that merges the fetched target in. `merge_title` is set when the
+    user asked the chat to merge: the agent then finishes that merge itself once the conflicts are gone."""
     target = f"origin/{preview.target}"
     base = preview.merge_base or f"$(git merge-base HEAD {target})"
     files = "\n".join(f"- `{path}`" for path in preview.conflicts) or "- (none reported)"
+    finish = (f"6. Then merge this session into `{preview.target}` as the user asked, through the Mooi platform API "
+              f"(`POST .../merge/agent`) with the title `{merge_title}`, and finish with a short summary of the "
+              "decisions you took and the merge result."
+              if merge_title else "6. Finish with a short summary of the decisions you took.")
     return f"""Resolve the merge conflicts between this branch `{session.branch}` and `{preview.target}`.
 
 `{target}` has just been fetched; do not fetch, pull, push, rebase, reset or switch branches. Both branches were last in sync at commit `{base}`.
@@ -2439,7 +2818,7 @@ Files expected to conflict:
 3. Run `git merge --no-ff --no-commit {target}`.
 4. Resolve every conflict preserving the features of both branches, making whatever technical and functional decisions are needed so both keep working. When both sides implement the same feature, keep the most complete version using the cleanest, most maintainable and scalable approach.
 5. Make sure no conflict markers remain and the project still builds and its checks pass where practical, then commit the merge.
-6. Finish with a short summary of the decisions you took."""
+{finish}"""
 
 
 async def _reset_conversation(session: Session, caller: Caller) -> AgentRuntime:
@@ -2496,21 +2875,30 @@ async def merge_session(
     """Squashes the session's work onto the default branch as one commit and pushes it. Conflicts
     that appeared since the check are answered, not raised: the client offers resolution instead."""
     session = get_registry().get_for(caller, session_id)
-    message = body.message.strip()
+    return _merge_payload(*await _merge_into_base(session, caller, body.message))
+
+
+async def _merge_into_base(session: Session, caller: Caller, message: str, *,
+                           by_agent: bool = False) -> tuple[workspaces.MergePreview, str | None]:
+    """The one merge of a session into its default branch, from the Merge button or from its agent: the
+    working tree squashed as one commit, pushed with the player's own GitHub grant and announced live,
+    so every view shows the session merged whichever side asked."""
+    message = message.strip()
     if not message:
         raise ApiException.bad_request("The commit title cannot be blank")
     token, identity = await asyncio.gather(mooi.fetch_github_token(caller), mooi.fetch_github_identity(caller))
     async with session.operation_lock:
-        _require_mergeable(session)
+        _require_mergeable(session, by_agent=by_agent)
         _touch(session)
         async with session.changes_lock:
             preview, commit = await workspaces.merge(session.workspace, session.base_branch, message, identity, token)
         if commit is not None:
             session.base_commit = commit
             record(session, EVENT_MERGE_COMPLETED, {"targetBranch": preview.target, "commit": commit, "message": message})
-            _record_status(session, STATUS_READY)
+            if not by_agent:  # the agent's turn goes on and ends on its own
+                _record_status(session, STATUS_READY)
             _schedule_changes_refresh(session, debounce=False)
-        return _merge_payload(preview, commit)
+        return preview, commit
 
 
 @router.post("/sessions/{session_id}/merge/resolve", status_code=status.HTTP_202_ACCEPTED)
@@ -2519,15 +2907,50 @@ async def resolve_merge_conflicts(
 ) -> SendMessageResponse:
     """Clears the conversation and asks the agent to merge the default branch in, resolving conflicts."""
     session = get_registry().get_for(caller, session_id)
-    token, identity = await asyncio.gather(mooi.fetch_github_token(caller), mooi.fetch_github_identity(caller))
     async with session.operation_lock:
         _require_mergeable(session)
-        preview = await workspaces.preview_merge(session.workspace, session.base_branch, token)
-        if not preview.conflicts:
-            raise ApiException.conflict(f"There are no conflicts with {preview.target} anymore; merge it directly")
-        await workspaces.set_identity(session.workspace, identity)
-        runtime = await _reset_conversation(session, caller)
-        return await _deliver(session, runtime, _conflict_prompt(session, preview))
+        return await _restart_to_resolve(session, caller)
+
+
+async def _restart_to_resolve(session: Session, caller: Caller, merge_title: str | None = None) -> SendMessageResponse:
+    """The one conflict resolution, from the Resolve button or after a merge the agent asked for: a fresh
+    conversation on the same workspace with the conflict brief. The caller holds the operation lock.
+    The button refuses when the conflicts are gone; the chat's merge goes on, so its brief merges anyway."""
+    token, identity = await asyncio.gather(mooi.fetch_github_token(caller), mooi.fetch_github_identity(caller))
+    preview = await workspaces.preview_merge(session.workspace, session.base_branch, token)
+    if not preview.conflicts and merge_title is None:
+        raise ApiException.conflict(f"There are no conflicts with {preview.target} anymore; merge it directly")
+    await workspaces.set_identity(session.workspace, identity)
+    runtime = await _reset_conversation(session, caller)
+    return await _deliver(session, runtime, _conflict_prompt(session, preview, merge_title))
+
+
+# How long the agent that asked for a conflicting merge gets to end its turn before Mooi interrupts it.
+_CONFLICT_RESTART_GRACE_SECONDS = 30.0
+
+
+def _schedule_conflict_resolution(session: Session, preview: workspaces.MergePreview, merge_title: str) -> None:
+    """Once the asking turn ends, restarts the session on the conflict brief, as the Resolve button does.
+    One at a time: asking again while it is scheduled changes nothing."""
+    if session.conflict_resolution_task is not None and not session.conflict_resolution_task.done():
+        return
+    record(session, "agent.activity", {
+        "kind": "merge_conflicts",
+        "description": f"{preview.target} changed in the same files ({', '.join(preview.conflicts[:5])}). Mooi "
+                       "restarts this session in a fresh conversation that resolves the conflicts, keeping both "
+                       "sides' features, and then merges.",
+    })
+
+    async def restart() -> None:
+        caller = await _agent_caller(session)
+        if caller is not None and not session.closing:
+            _require_mergeable(session)
+            await _restart_to_resolve(session, caller, merge_title)
+
+    session.conflict_resolution_task = _spawn(session, _after_turn(
+        session, restart, "conflict resolution", grace_seconds=_CONFLICT_RESTART_GRACE_SECONDS))
+    # The restart holds the queue (see `_queue_held`); whatever happened, the queue resumes after it.
+    session.conflict_resolution_task.add_done_callback(lambda _: _schedule_queue(session))
 
 
 # Capacity also includes orphaned/failed resources after a session leaves the registry.
@@ -2615,7 +3038,7 @@ Every Mooi endpoint below lives inside this pod. Use Python urllib with an inlin
 Mooi previews this session through its development deployment, the root Docker Compose file its Deploy button runs. Whenever the user asks in this chat to set up, change, repair or test the development deployment or the preview, first read the setup brief with `GET {root}/deployment/agent/brief` and follow it exactly: it is the very brief the Deploy button sends, including how to test the deployment. When a message already contains that brief, follow it directly.
 
 ## Production deployments and backups
-Production deployments and backups of this project are prepared in their own Mooi chats, each with its own brief, from the Deployments and Backups pages. When the user asks in this chat to set up, change or repair the production deployment or the backups, hand the request over: `POST {root}/platform/agent/production` (or `/platform/agent/backup`) with JSON `{{"request": "<the user's complete request>"}}`. Mooi opens that chat exactly as the page's button does, and the user follows it there (`location` in the answer). Never write production or backup scripts in this session.
+Production deployments and backups of this project are prepared in their own Mooi chats, each with its own brief, from the Deployments and Backups pages. When the user asks in this chat to set up, change or repair the production deployment or the backups, hand the request over: `POST {root}/platform/agent/production` (or `/platform/agent/backup`) with JSON `{{"request": "<the user's complete request>"}}`. Mooi opens that chat exactly as the page's button does, and the user follows it there (`location` in the answer). Never write production or backup scripts in this session.{_opening_instructions(session, root)}
 
 ## Project development environment
 This project keeps development environment variables named `MOOI_DEVELOPMENT_<NAME>` encrypted in the Mooi platform. Every session of the project shares them: a value saved here is available in every other session, in the Deploy preview and, inherited, in production deployments and backups.
@@ -2638,14 +3061,43 @@ The project's to-do list is `docs/TODOS.md` on the default branch, shown in the 
 At the end of every turn in which you changed repository files, after all edits and verification are complete, update the session's suggested commit message. This is an internal action: do not mention it in the user-facing answer.
 - Read `GET {root}/suggested-commit/agent` immediately before writing. If `enabled` is false, do nothing.
 - Write `PUT {root}/suggested-commit/agent` with JSON `{{"message": "<title>", "language": "<language returned by GET>"}}`.
-- Base the title on both the user's request and the work actually present in the session. Describe the session's complete unmerged change, not merely the last command. Use one concise line (maximum 200 characters), follow the repository's commit style when one is evident, and write in English for `en` or Spanish for `es`.
+- Base the title on both the user's request and the work actually present in the session. Describe the session's complete unmerged change, not merely the last command. Use one concise Conventional Commits title (`<type>(<optional scope>): <description>`, maximum 200 characters): the type stays in English, the description is written in English for `en` or Spanish for `es`. Mooi publishes no other title.
 - Keep this operation in the current turn. If no repository file changed in the turn, keep the existing suggestion.
 
 ## Shared Docker host
 Docker here is the host's shared engine: other projects' live containers, volumes and networks (production ones included) run on it, and the same names may appear in this repository.
 - Compose commands are scoped to this session's project through `COMPOSE_PROJECT_NAME={_compose_project(session)}`; keep it, never pass `--project-name`/`-p` or override it.
 - Only act on resources labelled `com.docker.compose.project={_compose_project(session)}`. Never stop, remove, recreate, prune or attach to anything else, even when a name conflicts: report the conflict to the user instead.
-- Other sessions run the same repository side by side: let the engine pick host ports (`"5432"`, never `"54983:5432"`) and never set `container_name` or explicit volume/network names. Everything in this project is removed when the session is deleted."""
+- Other sessions run the same repository side by side: let the engine pick host ports (`"5432"`, never `"54983:5432"`) and never set `container_name` or explicit volume/network names. Everything in this project is removed when the session is deleted.""" + (
+        "\n\n" + context_handover.agent_api(root) if session.factory is None else "") + _factory_instructions(session, root)
+
+
+def _opening_instructions(session: Session, root: str) -> str:
+    """How a player's session merges itself and opens others; Software Factory sessions leave both to
+    the orchestrator."""
+    if session.factory is not None:
+        return ""
+    return f"""
+
+## Committing and merging this session
+Mooi publishes this session's work with its Merge button: the whole working tree squashed onto `{session.base_branch}` as one commit, pushed with the user's own GitHub access. Whenever the user asks in this chat to commit, push, publish or merge the session's work, do exactly that through the Mooi platform API; never `git push` (this clone holds no credentials and needs none) and never ask the user for any.
+- Read the session's changes (`git status` and `git diff origin/{session.base_branch}`) and write the commit title yourself, one Conventional Commits line that sums them up, unless the user gave one.
+- `POST {root}/merge/agent` with JSON `{{"message": "<conventional commit title>"}}`. Uncommitted edits are included; there is no need to commit locally first.
+- The answer's `state`: `merged` (with `commit` and `targetBranch`): tell the user the session is merged into `{session.base_branch}`, as the Merge button would; `up_to_date`: `{session.base_branch}` already holds every change, nothing to merge; `conflicts`: `{session.base_branch}` changed in the same files (`conflicts`); Mooi restarts this session in a fresh conversation that resolves them, keeping both sides' features, and merges with your title. Do not resolve them yourself: end your turn at once, telling the user in one short line.
+- A 409 names what blocks the merge (for example a running deployment start): tell the user in plain words.
+
+## Opening other sessions
+When the user asks you to open, start or launch a new session (for example to work on something in parallel), open it yourself through the Mooi platform API: Mooi opens an independent session of this project, on its own branch and clone, with this session's account, model and effort, lists it in Mooi linked to this session and shows it in this chat. Never simulate it with sub-agents, background processes or another clone.
+- `POST {root}/sessions/agent` with JSON `{{"title": "<short task title, in the user's language>", "prompt": "<first message of the new session>"}}`. Add `"branch": "<existing remote branch>"` only to continue work already pushed there; by default Mooi creates a fresh branch from the default branch.
+- The new agent sees nothing of this conversation: write the prompt you judge best, self-contained, with the goal, the relevant context and decisions, files to look at and what done means. One session per request unless the user asks for several.
+- The answer holds `sessionId`, `branch`, `status` and `location`; tell the user the session is open (they follow it from this chat or the sessions list) and carry on without waiting for it. `GET {root}/sessions/agent` lists the live sessions you opened with their current status."""
+
+
+def _factory_instructions(session: Session, root: str) -> str:
+    if session.factory is None:
+        return ""
+    context = factory_prompts.BriefContext(root, session.agent_token, session.branch, session.base_branch)
+    return "\n\n" + factory_prompts.agent_api(context, chat=session.factory.role == "chat")
 
 
 def _compose_project(session: Session) -> str:
@@ -2792,6 +3244,9 @@ async def agent_update_suggested_commit(
     message = body.message.strip()
     if not message:
         raise ApiException.bad_request("The suggested commit message cannot be blank")
+    if not conventional_commits.is_conventional(message):
+        raise ApiException.bad_request(
+            f"The suggested commit message must follow {conventional_commits.describe_rule()}")
     session.suggested_commit = SuggestedCommit(message, body.language, revision)
     record(session, "commit.suggestion.updated", {"message": message, "language": body.language})
 
@@ -2852,6 +3307,82 @@ async def agent_platform_handoff(session_id: UUID, kind: Literal["production", "
         projectId=session.project_id, provider=session.provider, adapter=session.adapter or None,
         connectionId=session.connection_id, model=session.config.model, effort=session.config.effort, kind=kind, initialMessage=body.request), caller)
     return {"sessionId": str(chat.id), "location": _PLATFORM_LOCATIONS[kind].format(project=session.project_id)}
+
+
+# --- sessions opened by a session's agent ------------------------------------------------------
+#
+# An agent asked to open another session opens a plain, independent one (own branch, clone, runtime
+# and conversation), exactly as the New session dialog does, with its own prompt as the first message.
+# The new session records where it came from (`SessionOrigin`) and the origin's transcript records the
+# opening (`session.opened`), so every view links both ways, live.
+
+
+class AgentOpenSessionRequest(BaseModel):
+    # The new agent's first message: it sees nothing of the opening conversation.
+    prompt: str = Field(min_length=1, max_length=100_000)
+    title: str = Field(min_length=1, max_length=120)
+    # An existing remote branch continues from it; omitted, a fresh branch from the default branch.
+    branch: str | None = Field(default=None, pattern=_BRANCH_PATTERN)
+
+
+_SESSION_LOCATION = "/projects/{project}/sessions/{session}"
+
+
+def _opened_branch(title: str) -> str:
+    """`feat/<title-slug>-<suffix>`, the shape the New session dialog proposes."""
+    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")[:60].strip("-") or "session"
+    return f"feat/{slug}-{secrets.token_hex(3)}"
+
+
+def _opened_summary(session: Session) -> dict[str, Any]:
+    return {"sessionId": str(session.id), "title": session.title, "branch": session.branch,
+            "status": session.status, "detail": session.detail,
+            "location": _SESSION_LOCATION.format(project=session.project_id, session=session.id)}
+
+
+@router.post("/sessions/{session_id}/sessions/agent", status_code=status.HTTP_201_CREATED)
+async def agent_open_session(session_id: UUID, request: Request, body: AgentOpenSessionRequest) -> dict:
+    """Opens a new session of the same project, account, adapter, model and effort, with the agent's
+    prompt as its first message. Factory sessions never open any: the orchestrator owns their loop."""
+    session, caller = await _agent_access(session_id, request, "session")
+    if session.factory is not None:
+        raise ApiException.conflict("Software Factory sessions cannot open other sessions")
+    branch = body.branch or _opened_branch(body.title)
+    if branch == session.branch:
+        raise ApiException.conflict("This session already works on that branch: choose another one")
+    opened = await _open_session(CreateSessionRequest(
+        projectId=session.project_id, provider=session.provider, adapter=session.adapter or None,
+        connectionId=session.connection_id, branch=branch, model=session.config.model,
+        effort=session.config.effort, contextHandover=session.context_handover,
+        initialMessage=body.prompt), caller,
+        origin=SessionOrigin(session.id, session.branch), title=body.title.strip())
+    record(session, EVENT_SESSION_OPENED, {"sessionId": str(opened.id), "branch": opened.branch,
+                                           "title": opened.title, "prompt": body.prompt})
+    return _opened_summary(opened)
+
+
+@router.get("/sessions/{session_id}/sessions/agent")
+async def agent_opened_sessions(session_id: UUID, request: Request) -> dict:
+    """The live sessions this session's agent opened, newest first."""
+    session, caller = await _agent_access(session_id, request, "session")
+    sessions = get_registry().list_for(caller.player_id, session.project_id)
+    return {"sessions": [_opened_summary(opened) for opened in sessions
+                         if opened.origin is not None and opened.origin.session_id == session.id]}
+
+
+@router.post("/sessions/{session_id}/merge/agent")
+async def agent_merge(session_id: UUID, request: Request, body: MergeRequest) -> dict:
+    """The Merge button, asked for in the chat: same squash, push and live `merge.completed`. Conflicts
+    restart the session on the Resolve button's brief once this turn ends, and that conversation merges
+    with the same title. Factory sessions never merge themselves: the orchestrator does."""
+    session, caller = await _agent_access(session_id, request, "session")
+    if session.factory is not None:
+        raise ApiException.conflict("Software Factory sessions are merged by the factory")
+    preview, commit = await _merge_into_base(session, caller, body.message, by_agent=True)
+    if preview.conflicts:
+        _schedule_conflict_resolution(session, preview, body.message.strip())
+    return _merge_payload(preview, commit).model_dump(mode="json")
 
 
 # --- production: project-scoped configuration, deployments and GitHub releases -----------------
@@ -3033,7 +3564,7 @@ Use Python urllib with an inline JSON body, never a temporary file, and send the
 - `PATCH {base}/documents` with any of the JSON keys `manifest`, `script`, `statusScript`, `targets`: saves those fields into the draft and keeps the others.
 - `GET {base}/environment`: `values` (the project's stored `MOOI_PRODUCTION_` and inherited `MOOI_DEVELOPMENT_` values the scripts receive) and `serverProvided` (names of server-wide values whose values you cannot read).
 - `PUT {base}/environment` with JSON `{{"values": {{"MOOI_PRODUCTION_NAME": "value"}}}}` (null removes a variable).
-- `POST {base}/repository/commit` with JSON `{{"message": "<commit title>"}}`: commits every repository change onto `{branch}` as one commit and pushes it. It answers 409 with the conflicting files when `{branch}` moved in a conflicting way.
+- `POST {base}/repository/commit` with JSON `{{"message": "<conventional commit title>"}}`: commits every repository change onto `{branch}` as one commit and pushes it. It answers 409 with the conflicting files when `{branch}` moved in a conflicting way.
 - `GET {base}/deployments/{{operationId}}`: read-only detail of a past attempt (files, result, redacted output).
 - `POST {base}/deployments` with an empty JSON body `{{}}`: runs a real test deployment of the draft (or the active configuration when there is no draft) with the release chosen as described in Releases. It returns the deployment snapshot.
 - `GET {base}/deployment?wait=120`: waits up to 120 seconds while a deployment runs, then returns its snapshot (state running, succeeded or failed; message; releaseTag) and the latest redacted output. Repeat it while the state is running.
@@ -3940,7 +4471,7 @@ Use Python urllib with an inline JSON body, never a temporary file, and send the
 - `GET {base}/environment`: `values` (the project's stored `MOOI_BACKUP_` values plus the inherited `MOOI_PRODUCTION_` and `MOOI_DEVELOPMENT_` ones the scripts receive) and `serverProvided` (names of server-wide values whose values you cannot read).
 - `PUT {base}/environment` with JSON `{{"values": {{"MOOI_BACKUP_NAME": "value"}}}}` (null removes a variable).
 - `GET {base}/production`: the production deployment documents, the deployed release and its environment variable names (read-only).
-- `POST {base}/repository/commit` with JSON `{{"message": "<commit title>"}}`: commits every repository change onto `{branch}` as one commit and pushes it.
+- `POST {base}/repository/commit` with JSON `{{"message": "<conventional commit title>"}}`: commits every repository change onto `{branch}` as one commit and pushes it.
 - `GET {base}/backups`: the latest backups (id, release, state, dates).
 - `GET {base}/backups/{{backupId}}`: one backup with every operation run on it, its script, result and redacted output.
 - `POST {base}/backups` with an empty JSON body `{{}}`: runs a real backup of production with the draft (or the active documents when there is no draft) for the release currently deployed. It returns the operation snapshot with the new `backupId` and `backupKey`.
@@ -4810,6 +5341,61 @@ async def _monitor_deployment(session: Session, operation_id: UUID) -> None:
                 _deployment_finish(session, operation_id, "start",
                                    reason=_deployment_reason("health_check_failed"), cleanup=True)
             return
+
+
+# --- Software Factory hooks ----------------------------------------------------------------------
+#
+# The factory orchestrator (`features/factories.py`) drives ordinary sessions through these few public
+# operations, the same primitives the endpoints above use, so it never reaches into this feature's state.
+
+
+async def open_session(body: CreateSessionRequest, caller: Caller, factory: FactoryBinding) -> Session:
+    return await _open_session(body, caller, factory)
+
+
+async def deliver(session: Session, caller: Caller, text: str) -> None:
+    """Sends `text` as the next user message, exactly as `POST /messages` does; refused unless READY."""
+    session.agent_caller = caller
+    async with session.operation_lock:
+        if session.status != STATUS_READY or session.closing or session.deployment.state == "starting":
+            raise ApiException.conflict("The session is not ready to accept a message")
+        await _prepare_and_deliver(session, caller, text)
+
+
+async def _prepare_and_deliver(session: Session, caller: Caller, text: str) -> None:
+    """A platform-sent message: the latest credential and configuration first, as `POST /messages`
+    applies them; the caller holds the operation lock."""
+    runtime = _runtime(session)
+    refresh = getattr(runtime, "refresh_credential", None)
+    if refresh:
+        await refresh(await mooi.fetch_agent_credential(caller, str(session.connection_id)))
+    await runtime.set_configuration(session.config)
+    await _deliver(session, runtime, text)
+
+
+async def publish_repository(session: Session, caller: Caller, message: str) -> MergePayload:
+    """Squashes the session's changes onto its project's default branch, as platform chats commit."""
+    return await _commit_platform_repository(session, caller, MergeRequest(message=message))
+
+
+async def interrupt(session: Session) -> None:
+    """Interrupts the running turn, if any; the provider's terminal result makes the session READY."""
+    async with session.operation_lock:
+        if session.status in (STATUS_WORKING, STATUS_WAITING) and not session.closing:
+            await _runtime(session).interrupt()
+
+
+def publish(player_id: UUID, type_: str, data: dict[str, Any]) -> None:
+    """Publishes one event on the player's live channel (`GET /events`)."""
+    _channels.publish(player_id, type_, data)
+
+
+async def agent_access(session_id: UUID, request: Request) -> tuple[Session, Caller]:
+    """The agent-endpoint guard, for sessions the Software Factory runs only."""
+    session, caller = await _agent_access(session_id, request, "session")
+    if session.factory is None or caller is None:
+        raise ApiException.not_found("Not found")
+    return session, caller
 
 
 # --- lifecycle safety --------------------------------------------------------------------------

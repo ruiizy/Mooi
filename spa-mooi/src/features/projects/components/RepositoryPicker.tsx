@@ -2,10 +2,11 @@ import { useMemo } from 'react';
 import { FolderGit2, RefreshCw, Search } from 'lucide-react';
 import type { GithubRepository } from '@/features/github/types/GithubRepository';
 import { RepositoryRow } from '@/features/projects/components/RepositoryRow';
-import { Button } from '@/shared/components/Button';
-import { EmptyState } from '@/shared/components/EmptyState';
-import { Eyebrow } from '@/shared/components/Eyebrow';
-import { SearchInput } from '@/shared/components/SearchInput';
+import { Button } from '@/shared/components/actions/Button';
+import { EmptyState } from '@/shared/components/feedback/EmptyState';
+import { Eyebrow } from '@/shared/components/data-display/Eyebrow';
+import { SearchInput } from '@/shared/components/forms/SearchInput';
+import { Alert } from '@/shared/components/feedback/Alert';
 
 interface RepositoryPickerProps {
   repositories: GithubRepository[];
@@ -108,7 +109,7 @@ export const RepositoryPicker = ({
             {visibleRepositories.length} reachable{' '}
             {visibleRepositories.length === 1 ? 'repository' : 'repositories'}
           </Eyebrow>
-          <span className="text-[11px] text-ink-subtle">Checked a moment ago</span>
+          <span className="text-caption text-ink-subtle">Checked a moment ago</span>
         </div>
       ) : null}
 
@@ -116,15 +117,7 @@ export const RepositoryPicker = ({
         {loading ? <Skeleton /> : null}
 
         {!loading && failure ? (
-          <div className="flex flex-col gap-3 rounded-xl border border-danger/40 bg-danger-soft px-4 py-3.5 sm:flex-row sm:items-center">
-            <p className="min-w-0 flex-1 text-sm text-danger">{failure}</p>
-            <span className="shrink-0">
-              <Button variant="secondary" size="sm" onClick={onReload}>
-                <RefreshCw className="size-4" />
-                Try again
-              </Button>
-            </span>
-          </div>
+          <Alert tone="danger" action={<Button variant="secondary" size="sm" icon={RefreshCw} onClick={onReload}>Try again</Button>}>{failure}</Alert>
         ) : null}
 
         {!loading && !failure && repositories.length === 0 ? (
@@ -162,11 +155,11 @@ export const RepositoryPicker = ({
           <button
             type="button"
             onClick={onManageAccess}
-            className="mt-5 w-full border-t border-line pt-4 text-left text-[11px] leading-relaxed text-ink-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            className="mt-5 w-full border-t border-line pt-4 text-left text-caption leading-relaxed text-ink-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
           >
             Missing a repository?
             <br />
-            <span className="font-bold text-brand underline-offset-4 hover:underline">
+            <span className="font-bold text-brand underline-offset-4 hover-device:hover:underline">
               Manage GitHub access
             </span>
           </button>

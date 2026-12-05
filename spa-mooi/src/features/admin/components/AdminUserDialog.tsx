@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { Ban, LogOut, MonitorSmartphone, ShieldCheck, Square, SquareX } from 'lucide-react';
 import {
   closeAdminSession, closePlayerSessions, fetchPlayerSignIns, setPlayerBanned, signOutPlayer, setPlayerSessionLimit,
@@ -10,11 +10,19 @@ import type { AdminSession } from '@/features/admin/types/AdminSession';
 import type { AdminSignIn } from '@/features/admin/types/AdminSignIn';
 import { sessionDisplayStatus } from '@/features/sessions/lib/sessionDisplayStatus';
 import { sessionStatusLabel, sessionStatusPulses, sessionStatusTone } from '@/features/sessions/lib/sessionStatusTone';
-import { Avatar } from '@/shared/components/Avatar';
-import { Badge } from '@/shared/components/Badge';
-import { Button } from '@/shared/components/Button';
-import { Modal } from '@/shared/components/Modal';
-import { StatusDot } from '@/shared/components/StatusDot';
+import { Button } from '@/shared/components/actions/Button';
+import { IconButton } from '@/shared/components/actions/IconButton';
+import { Avatar } from '@/shared/components/data-display/Avatar';
+import { Badge } from '@/shared/components/data-display/Badge';
+import { ListGroup } from '@/shared/components/data-display/ListGroup';
+import { ListRow } from '@/shared/components/data-display/ListRow';
+import { Stat } from '@/shared/components/data-display/Stat';
+import { StatusDot } from '@/shared/components/data-display/StatusDot';
+import { Alert } from '@/shared/components/feedback/Alert';
+import { Skeleton } from '@/shared/components/feedback/Skeleton';
+import { TextField } from '@/shared/components/forms/TextField';
+import { ConfirmDialog } from '@/shared/components/overlays/confirm/ConfirmDialog';
+import { Dialog } from '@/shared/components/overlays/dialog/Dialog';
 import { formatDate } from '@/shared/utils/formatDate';
 import { formatRelativeTime } from '@/shared/utils/formatRelativeTime';
 
@@ -31,23 +39,14 @@ interface AdminUserDialogProps {
 
 type Action = 'limit' | 'close' | 'signOut' | 'ban' | 'unban' | `session:${string}`;
 
-const Section = ({ title, children }: { title: string; children: ReactNode }) => (
-  <section className="mt-6 first:mt-0">
-    <h3 className="mb-2 font-mono text-[10.5px] font-medium tracking-[0.12em] text-ink-subtle uppercase">{title}</h3>
-    {children}
-  </section>
-);
-
-const Fact = ({ label, value }: { label: string; value: string }) => (
-  <div className="min-w-0 rounded-control border border-line bg-surface-2/50 px-3 py-2">
-    <p className="text-[11px] text-ink-subtle">{label}</p>
-    <p className="truncate text-sm font-semibold text-ink tabular-nums">{value}</p>
-  </div>
+const Empty = ({ children }: { children: string }) => (
+  <li className="bg-surface px-4 py-3.5 text-callout text-ink-subtle">{children}</li>
 );
 
 /**
- * One user in depth: what they are doing now, their devices and the account actions. Live chats
- * follow the administrators' channel, so a closed chat leaves this list on its own.
+ * One user in depth: what they are doing now, their devices and the account actions (as rows, so
+ * none is clipped on a phone). Live chats follow the administrators' channel, so a closed chat
+ * leaves this list on its own.
  */
 export const AdminUserDialog = ({ player, devices, lastSeenAt, sessions, self, onChange, onClose }: AdminUserDialogProps) => {
   const [signIns, setSignIns] = useState<AdminSignIn[] | null>(null);
@@ -55,6 +54,8 @@ export const AdminUserDialog = ({ player, devices, lastSeenAt, sessions, self, o
   const [error, setError] = useState<string | null>(null);
   const [confirmBan, setConfirmBan] = useState(false);
   const [limit, setLimit] = useState(String(player.maxSessions));
+  const requestedLimit = Number(limit);
+  const limitValid = Number.isInteger(requestedLimit) && requestedLimit >= 1 && requestedLimit <= 2_147_483_647;
   useEffect(() => setLimit(String(player.maxSessions)), [player.maxSessions]);
   const receiveLimit = useEffectEvent((maxSessions: number) => {
     if (busy === null && maxSessions !== player.maxSessions) onChange({ maxSessions });
@@ -100,135 +101,98 @@ export const AdminUserDialog = ({ player, devices, lastSeenAt, sessions, self, o
     if (sessions.length > 0) await closePlayerSessions(player.id);
   });
 
-  const footer = confirmBan ? (
-    <>
-      <Button variant="ghost" onClick={() => setConfirmBan(false)} disabled={busy !== null}>Cancel</Button>
-      <Button variant="danger" onClick={ban} disabled={busy !== null}>
-        <Ban className="size-4" /> {busy === 'ban' ? 'Banning…' : `Ban ${player.username}`}
-      </Button>
-    </>
-  ) : (
-    <>
-      <Button variant="secondary" disabled={busy !== null || sessions.length === 0}
-        onClick={() => run('close', async () => { await closePlayerSessions(player.id); })}>
-        <SquareX className="size-4" /> {busy === 'close' ? 'Closing…' : 'Close sessions'}
-      </Button>
-      <Button variant="secondary" disabled={busy !== null || self || player.signIns === 0}
-        onClick={() => run('signOut', async () => { await signOutPlayer(player.id); signedOut(); })}>
-        <LogOut className="size-4" /> {busy === 'signOut' ? 'Signing out…' : 'Sign out everywhere'}
-      </Button>
-      {player.bannedAt ? (
-        <Button variant="secondary" disabled={busy !== null}
-          onClick={() => run('unban', async () => { onChange({ bannedAt: await setPlayerBanned(player.id, false) }); })}>
-          <ShieldCheck className="size-4" /> {busy === 'unban' ? 'Restoring…' : 'Unban'}
-        </Button>
-      ) : (
-        <Button variant="danger" disabled={busy !== null || self} onClick={() => setConfirmBan(true)}>
-          <Ban className="size-4" /> Ban
-        </Button>
-      )}
-    </>
-  );
-
   return (
-    <Modal open onClose={onClose} title={player.username} description={player.email} size="lg" footer={footer}>
-      <div className="flex items-center gap-4">
-        <Avatar src={player.avatarUrl} name={player.username} size="lg" />
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {devices > 0 ? <Badge tone="success">Online{devices > 1 ? ` · ${devices} devices` : ''}</Badge>
-              : <Badge>{lastSeenAt ? `Seen ${formatRelativeTime(lastSeenAt)}` : 'Never seen'}</Badge>}
-            {player.role === 'admin' && <Badge tone="accent">Admin</Badge>}
-            {player.bannedAt && <Badge tone="danger">Banned {formatRelativeTime(player.bannedAt)}</Badge>}
+    <>
+      <Dialog open onClose={onClose} title={player.username} description={player.email} size="lg" dismissible={busy === null}
+        footer={<Button variant="secondary" onClick={onClose} disabled={busy !== null}>Done</Button>}>
+        <div className="flex min-w-0 flex-col gap-6">
+          <div className="flex min-w-0 items-center gap-4">
+            <Avatar src={player.avatarUrl} name={player.username} size="lg" />
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {devices > 0 ? <Badge tone="success">Online{devices > 1 ? ` · ${devices} devices` : ''}</Badge>
+                  : <Badge>{lastSeenAt ? `Seen ${formatRelativeTime(lastSeenAt)}` : 'Never seen'}</Badge>}
+                {player.role === 'admin' ? <Badge tone="accent">Admin</Badge> : null}
+                {player.bannedAt ? <Badge tone="danger">Banned {formatRelativeTime(player.bannedAt)}</Badge> : null}
+              </div>
+              <p className="text-footnote text-ink-subtle">Joined {formatDate(player.createdAt)}</p>
+            </div>
           </div>
-          <p className="text-xs text-ink-subtle">Joined {formatDate(player.createdAt)}</p>
-        </div>
-      </div>
 
-      {confirmBan && (
-        <p role="alert" className="mt-5 rounded-control border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger">
-          Banning signs {player.username} out of every device, closes their sessions and blocks new sign-ins until you unban them.
-        </p>
-      )}
-      {error && <p role="alert" className="mt-5 text-sm text-danger">{error}</p>}
+          {error ? <Alert tone="danger">{error}</Alert> : null}
 
-      <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Fact label="Projects" value={String(player.projects)} />
-        <Fact label="Agent accounts" value={String(player.agentAccounts)} />
-        <Fact label="GitHub" value={player.githubLinked ? 'Linked' : 'Not linked'} />
-        <Fact label="Signed-in devices" value={String(signIns?.length ?? player.signIns)} />
-      </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Stat label="Projects" value={player.projects} />
+            <Stat label="Agent accounts" value={player.agentAccounts} />
+            <Stat label="GitHub" value={player.githubLinked ? 'Linked' : 'No'} />
+            <Stat label="Devices" value={signIns?.length ?? player.signIns} />
+          </div>
 
-      <div className="mt-6">
-        <Section title="Session limit">
-          <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
-            event.preventDefault();
-            run('limit', async () => onChange({ maxSessions: await setPlayerSessionLimit(player.id, Number(limit)) }));
-          }}>
-            <label className="flex flex-col gap-1 text-sm text-ink-muted">
-              Maximum open sessions
-              <input type="number" min="1" max="2147483647" step="1" required value={limit}
-                onChange={(event) => setLimit(event.target.value)} disabled={busy !== null}
-                className="w-40 rounded-control border border-line bg-surface-2 px-3 py-2 text-ink" />
-            </label>
-            <Button type="submit" variant="secondary" disabled={busy !== null || Number(limit) === player.maxSessions}>
-              {busy === 'limit' ? 'Saving…' : 'Save limit'}
-            </Button>
-          </form>
-          <p className="mt-2 text-xs text-ink-subtle">Applies across all projects and agent accounts, including production and backup chats. Lowering the limit keeps existing sessions open. Platform capacity also applies.</p>
-        </Section>
-        <Section title={`Live sessions · ${sessions.length}`}>
-          {sessions.length === 0 ? <p className="text-sm text-ink-subtle">No live session right now.</p> : (
-            <ul className="divide-y divide-line rounded-control border border-line">
-              {sessions.map((session) => {
-                const display = sessionDisplayStatus(session.status, session.deploymentState);
-                const action: Action = `session:${session.id}`;
-                return (
-                  <li key={session.id} className="flex items-center gap-3 px-3 py-2.5">
-                    <StatusDot tone={sessionStatusTone(display)} pulse={sessionStatusPulses(display)} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-ink">
-                        {session.projectFullName}
-                        <span className="font-normal text-ink-subtle"> · {session.kind === 'session' ? session.branch : session.kind}</span>
-                      </p>
-                      <p className="truncate text-xs text-ink-subtle">
-                        {session.pending ? 'Waiting for an answer' : sessionStatusLabel(display)}
-                        {' · '}{session.providerLabel} {session.adapterLabel} · {session.model}{session.effort ? ` · ${session.effort}` : ''}
-                        {' · '}{formatRelativeTime(session.updatedAt)}
-                      </p>
-                    </div>
-                    <button type="button" disabled={busy !== null} aria-label="Close session" title="Close session"
-                      onClick={() => run(action, () => closeAdminSession(session.id))}
-                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-control text-ink-muted transition hover:bg-danger-soft hover:text-danger disabled:opacity-50">
-                      <Square className={busy === action ? 'size-3.5 animate-pulse' : 'size-3.5'} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Section>
+          <ListGroup title="Session limit" footer="Applies across all projects and agent accounts, including production and backup chats. Lowering the limit keeps existing sessions open. Platform capacity also applies.">
+            <li className="bg-surface px-4 py-3.5">
+              <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+                event.preventDefault();
+                if (limitValid) run('limit', async () => onChange({ maxSessions: await setPlayerSessionLimit(player.id, requestedLimit) }));
+              }}>
+                <TextField label="Maximum open sessions" type="number" inputMode="numeric" enterKeyHint="done" required value={limit}
+                  onChange={setLimit} disabled={busy !== null} className="w-48 max-w-full"
+                  error={limit.trim() && !limitValid ? 'Enter a whole number of at least 1.' : null} />
+                <Button type="submit" variant="secondary" loading={busy === 'limit'}
+                  disabled={busy !== null || !limitValid || requestedLimit === player.maxSessions}>
+                  {busy === 'limit' ? 'Saving…' : 'Save limit'}
+                </Button>
+              </form>
+            </li>
+          </ListGroup>
 
-        <Section title="Signed-in devices">
-          {signIns === null ? <p className="text-sm text-ink-subtle">Loading…</p>
-            : signIns.length === 0 ? <p className="text-sm text-ink-subtle">Not signed in anywhere.</p> : (
-              <ul className="divide-y divide-line rounded-control border border-line">
-                {signIns.map((signIn) => (
-                  <li key={signIn.id} className="flex items-center gap-3 px-3 py-2.5">
-                    <MonitorSmartphone className="size-4 shrink-0 text-ink-subtle" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm text-ink">{deviceLabel(signIn.userAgent)}</p>
-                      <p className="truncate text-xs text-ink-subtle">
-                        {signIn.ipAddress ?? 'Unknown address'} · signed in {formatDate(signIn.createdAt)}
-                      </p>
-                    </div>
-                    <span className="shrink-0 text-xs text-ink-muted">{formatRelativeTime(signIn.lastUsedAt)}</span>
-                  </li>
-                ))}
-              </ul>
+          <ListGroup title={`Live sessions · ${sessions.length}`}>
+            {sessions.length === 0 ? <Empty>No live session right now.</Empty> : sessions.map((session) => {
+              const display = sessionDisplayStatus(session.status, session.deploymentState);
+              const action: Action = `session:${session.id}`;
+              return (
+                <ListRow key={session.id}
+                  leading={<StatusDot tone={sessionStatusTone(display)} pulse={sessionStatusPulses(display)} />}
+                  title={<>{session.projectFullName}<span className="font-normal text-ink-subtle"> · {session.kind === 'session' ? session.branch : session.kind}</span></>}
+                  subtitle={`${session.pending ? 'Waiting for an answer' : sessionStatusLabel(display)} · ${session.providerLabel} ${session.adapterLabel} · ${session.model}${session.effort ? ` · ${session.effort}` : ''} · ${formatRelativeTime(session.updatedAt)}`}
+                  trailing={<IconButton icon={Square} label="Close session" disabled={busy !== null} loading={busy === action}
+                    onClick={() => run(action, () => closeAdminSession(session.id))} />} />
+              );
+            })}
+          </ListGroup>
+
+          <ListGroup title="Signed-in devices">
+            {signIns === null ? (
+              <li className="flex items-center gap-3 bg-surface px-4 py-3"><Skeleton className="h-4 w-48 max-w-full" /></li>
+            ) : signIns.length === 0 ? <Empty>Not signed in anywhere.</Empty> : signIns.map((signIn) => (
+              <ListRow key={signIn.id} leading={<MonitorSmartphone aria-hidden className="size-5 text-ink-subtle" />}
+                title={deviceLabel(signIn.userAgent)}
+                subtitle={`${signIn.ipAddress ?? 'Unknown address'} · signed in ${formatDate(signIn.createdAt)}`}
+                trailing={<span className="text-footnote">{formatRelativeTime(signIn.lastUsedAt)}</span>} />
+            ))}
+          </ListGroup>
+
+          <ListGroup title="Account actions" footer={self ? 'You cannot sign yourself out or ban yourself from here.' : undefined}>
+            <ListRow title={busy === 'close' ? 'Closing sessions…' : 'Close sessions'} leading={<SquareX aria-hidden className="size-5 text-ink-muted" />}
+              disabled={busy !== null || sessions.length === 0}
+              onClick={() => run('close', async () => { await closePlayerSessions(player.id); })} />
+            <ListRow title={busy === 'signOut' ? 'Signing out…' : 'Sign out everywhere'} leading={<LogOut aria-hidden className="size-5 text-ink-muted" />}
+              disabled={busy !== null || self || player.signIns === 0}
+              onClick={() => run('signOut', async () => { await signOutPlayer(player.id); signedOut(); })} />
+            {player.bannedAt ? (
+              <ListRow title={busy === 'unban' ? 'Restoring…' : 'Unban'} leading={<ShieldCheck aria-hidden className="size-5 text-success" />}
+                disabled={busy !== null}
+                onClick={() => run('unban', async () => { onChange({ bannedAt: await setPlayerBanned(player.id, false) }); })} />
+            ) : (
+              <ListRow title={`Ban ${player.username}`} destructive leading={<Ban aria-hidden className="size-5 text-danger" />}
+                disabled={busy !== null || self} onClick={() => setConfirmBan(true)} />
             )}
-        </Section>
-      </div>
-    </Modal>
+          </ListGroup>
+        </div>
+      </Dialog>
+
+      <ConfirmDialog open={confirmBan} onClose={() => setConfirmBan(false)} onConfirm={ban} busy={busy === 'ban'} tone="danger"
+        title={`Ban ${player.username}?`} confirmLabel="Ban"
+        description={`It signs ${player.username} out of every device, closes their sessions and blocks new sign-ins until you unban them.`} />
+    </>
   );
 };
