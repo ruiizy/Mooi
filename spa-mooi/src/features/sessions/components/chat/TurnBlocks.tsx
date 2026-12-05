@@ -1,8 +1,9 @@
 import { lazy, memo, Suspense } from 'react';
 import { ActivityGroup } from './ActivityGroup';
 import { ImageGenerationCard } from './ImageGenerationCard';
+import { OpenedSessionCard } from './OpenedSessionCard';
 import { SubagentCard } from './SubagentCard';
-import { groupTurnBlocks } from '@/features/sessions/lib/groupTurnBlocks';
+import { groupTurnBlocks } from '@/features/sessions/lib/activity/groupTurnBlocks';
 import { isTerminalSubagentStatus } from '@/features/sessions/lib/isTerminalSubagentStatus';
 import type { TranscriptBlock } from '@/features/sessions/types/TranscriptBlock';
 import type { TranscriptSubagent } from '@/features/sessions/types/TranscriptSubagent';
@@ -24,7 +25,7 @@ interface TurnBlocksProps {
 /** Unchanged text keeps its identity while the turn streams, so Markdown is parsed only when it changes. */
 const AssistantText = memo(function AssistantText({ text }: { text: string }) {
   return (
-    <div className="min-w-0 break-words text-[15px] leading-7 text-ink">
+    <div className="min-w-0 break-words text-body text-ink">
       <Suspense fallback={<span className="whitespace-pre-wrap">{text}</span>}>
         <MarkdownContent text={text} />
       </Suspense>
@@ -51,6 +52,7 @@ export const TurnBlocks = ({ sessionId, blocks, showThinking, live, since, deleg
       {segments.map((segment, index) => {
         if (segment.kind === 'text') return <AssistantText key={segment.key} text={segment.block.text} />;
         if (segment.kind === 'image') return <ImageGenerationCard key={segment.key} sessionId={sessionId} step={segment.step} />;
+        if (segment.kind === 'session') return <OpenedSessionCard key={segment.key} sessionId={sessionId} opened={segment.block.opened} />;
         if (segment.kind === 'subagent') {
           const { subagent } = segment;
           return (

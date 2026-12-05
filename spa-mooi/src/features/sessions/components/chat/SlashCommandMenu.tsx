@@ -1,6 +1,7 @@
 import type { SlashCommand } from '@/features/sessions/types/SlashCommand';
 import { slashCommandOptionId } from '@/features/sessions/lib/slashCommandOptionId';
 import { cn } from '@/shared/utils/cn';
+import { keepKeyboard } from '@/shared/viewport/keepKeyboard';
 
 interface SlashCommandMenuProps {
   id: string;
@@ -19,6 +20,7 @@ export const SlashCommandMenu = ({ id, commands, activeIndex, onPick, onHover }:
       return (
         <li key={command.name} id={slashCommandOptionId(id, index)} role="option" aria-selected={index === activeIndex}
           onMouseDown={(event) => event.preventDefault()}
+          onPointerDown={keepKeyboard}
           onClick={() => onPick(command)}
           onMouseEnter={() => onHover(index)}
           className={cn('flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition-colors',

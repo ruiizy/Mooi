@@ -1,142 +1,89 @@
-import { useMemo, useState } from 'react';
-import { FolderGit2, Plus, RefreshCw, Search } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { FolderGit2, FolderInput, FolderPlus, RefreshCw, SearchX } from 'lucide-react';
+import { DevelopmentEnvironmentDialog } from '@/features/development/components/DevelopmentEnvironmentDialog';
 import { GithubGateCard } from '@/features/github/components/GithubGateCard';
 import { useGithubLinked } from '@/features/github/hooks/useGithubLinked';
 import { AddProjectDialog } from '@/features/projects/components/AddProjectDialog';
 import { CreateProjectDialog } from '@/features/projects/components/CreateProjectDialog';
-import { ProjectGrid } from '@/features/projects/components/ProjectGrid';
-import { ProjectsHeader } from '@/features/projects/components/ProjectsHeader';
+import { EditProjectDialog } from '@/features/projects/components/EditProjectDialog';
+import { ProjectRow } from '@/features/projects/components/ProjectRow';
 import { useProjects } from '@/features/projects/hooks/useProjects';
-import { Button } from '@/shared/components/Button';
-import { EmptyState } from '@/shared/components/EmptyState';
-import { Eyebrow } from '@/shared/components/Eyebrow';
+import type { Project } from '@/features/projects/types/Project';
+import { Button } from '@/shared/components/actions/Button';
+import { ResponsiveActions } from '@/shared/components/actions/ResponsiveActions';
+import { ListGroup } from '@/shared/components/data-display/ListGroup';
+import { Alert } from '@/shared/components/feedback/Alert';
+import { EmptyState } from '@/shared/components/feedback/EmptyState';
+import { ErrorState } from '@/shared/components/feedback/ErrorState';
+import { ListSkeleton } from '@/shared/components/feedback/ListSkeleton';
+import { Pending } from '@/shared/components/feedback/Pending';
+import { SearchInput } from '@/shared/components/forms/SearchInput';
+import { Page } from '@/shared/components/layout/Page';
+import { PageHeader } from '@/shared/components/layout/PageHeader';
+import { PageSection } from '@/shared/components/layout/PageSection';
 
-const Skeleton = () => (
-  <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-    {[0, 1, 2].map((card) => (
-      <div
-        key={card}
-        className="h-[196px] animate-pulse-soft rounded-card border border-line bg-surface"
-      />
-    ))}
-  </div>
-);
+type Overlay = { kind: 'add' } | { kind: 'create' } | { kind: 'edit' | 'environment'; project: Project } | null;
 
 /**
- * The homepage of a signed-in player: the workspace is its projects, so there is nothing to put in
- * front of them.
- *
- * It starts empty until the player creates or imports a GitHub repository.
+ * The home of a signed-in user: the workspace is its projects, so there is nothing in front of them.
+ * It starts empty until the user creates or imports a GitHub repository.
  */
 export const ProjectsPage = () => {
   const { linked, resolved } = useGithubLinked();
-  const { projects, status, error, reload } = useProjects();
+  const { projects, status, error, reload, refreshing, refresh, actionError } = useProjects();
   const [query, setQuery] = useState('');
-  const [isDialogOpen, setDialogOpen] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [overlay, setOverlay] = useState<Overlay>(null);
+  const close = useCallback(() => setOverlay(null), []);
+  const edit = useCallback((project: Project) => setOverlay({ kind: 'edit', project }), []);
+  const environment = useCallback((project: Project) => setOverlay({ kind: 'environment', project }), []);
 
   const visibleProjects = useMemo(() => {
     const needle = query.trim().toLowerCase();
-
-    if (needle.length === 0) {
-      return projects;
-    }
-
-    return projects.filter(
-      (project) =>
-        project.fullName.toLowerCase().includes(needle) ||
-        (project.description ?? '').toLowerCase().includes(needle),
-    );
+    if (!needle) return projects;
+    return projects.filter((project) => project.fullName.toLowerCase().includes(needle)
+      || (project.description ?? '').toLowerCase().includes(needle));
   }, [projects, query]);
 
   if (resolved && !linked) {
-    return (
-      <div className="mx-auto w-full max-w-6xl px-5 pt-7 pb-[calc(1.75rem+var(--safe-bottom))] sm:px-8 lg:px-10 lg:pt-10 lg:pb-10">
-        <GithubGateCard
-          title="Connect GitHub to add projects"
-          description="Mooi builds on your repositories. Link your GitHub account and import the ones you want to work on."
-        />
-      </div>
-    );
+    return <Page>
+      <PageHeader title="Projects" />
+      <GithubGateCard title="Connect GitHub to add projects"
+        description="Mooi builds on your repositories. Link your GitHub account and import the ones you want to work on." />
+    </Page>;
   }
 
+  const loading = (status === 'loading' || status === 'idle') && projects.length === 0;
+  const empty = status === 'ready' && projects.length === 0;
+
   return (
-    <div className="mx-auto w-full max-w-6xl px-5 pt-7 pb-[calc(1.75rem+var(--safe-bottom))] sm:px-8 lg:px-10 lg:pt-10 lg:pb-10">
-      <ProjectsHeader
-        onAdd={() => setDialogOpen(true)}
-        onCreate={() => setCreateOpen(true)}
-        onRefresh={reload}
-        busy={status === 'loading'}
-        canAdd={linked}
-        query={query}
-        onQueryChange={setQuery}
-        showSearch={projects.length > 0}
-      />
+    <Page>
+      <PageHeader title="Projects"
+        subtitle={projects.length > 0 ? `${projects.length} ${projects.length === 1 ? 'repository' : 'repositories'}` : undefined}
+        actions={empty ? undefined : <ResponsiveActions label="More project actions" actions={[
+          { id: 'create', label: 'New project', icon: FolderPlus, primary: true, variant: 'brand', disabled: !linked, onSelect: () => setOverlay({ kind: 'create' }) },
+          { id: 'add', label: 'Add repository', icon: FolderInput, disabled: !linked, onSelect: () => setOverlay({ kind: 'add' }) },
+          { id: 'refresh', label: 'Refresh from GitHub', icon: RefreshCw, loading: refreshing, disabled: refreshing || status === 'loading', onSelect: () => void refresh() },
+        ]} />}>
+        {projects.length > 0 ? <SearchInput value={query} onChange={setQuery} placeholder="Search projects" className="min-w-0 sm:max-w-xs" /> : null}
+      </PageHeader>
 
-      {visibleProjects.length > 0 ? (
-        <div className="mt-8 flex items-center justify-between gap-3 border-b border-line pb-2.5">
-          <Eyebrow>All projects</Eyebrow>
-          <span className="font-mono text-[11px] text-ink-subtle tabular-nums">
-            {projects.length} {projects.length === 1 ? 'project' : 'projects'}
-          </span>
-        </div>
-      ) : null}
+      <PageSection className="flex flex-col gap-4">
+        {actionError ? <Alert tone="danger">{actionError}</Alert> : null}
+        {status === 'error' ? <ErrorState description={error ?? 'The projects could not be loaded.'} onRetry={reload} />
+          : <Pending pending={loading} placeholder={<ListSkeleton rowClassName="min-h-20" />}>{() => empty ? <EmptyState icon={FolderGit2} title="No projects yet" description="Create a GitHub repository or add one you already have to start working on it here.">
+              <Button variant="brand" icon={FolderPlus} onClick={() => setOverlay({ kind: 'create' })}>New project</Button>
+              <Button variant="secondary" icon={FolderInput} onClick={() => setOverlay({ kind: 'add' })}>Add repository</Button>
+            </EmptyState>
+              : visibleProjects.length === 0 ? <EmptyState icon={SearchX} title="No projects match" description={`No project matches “${query}”.`}>
+                <Button variant="ghost" onClick={() => setQuery('')}>Clear search</Button>
+              </EmptyState>
+                : <ListGroup>{visibleProjects.map((project) => <ProjectRow key={project.id} project={project} onEdit={edit} onEnvironment={environment} />)}</ListGroup>}</Pending>}
+      </PageSection>
 
-      <div className="mt-6">
-        {status === 'loading' && projects.length === 0 ? <Skeleton /> : null}
-
-        {status === 'error' ? (
-          <div className="flex flex-col gap-3 rounded-card border border-danger/30 bg-danger-soft px-4 py-3.5 sm:flex-row sm:items-center">
-            <p className="min-w-0 flex-1 text-sm text-danger">{error}</p>
-            <span className="shrink-0">
-              <Button variant="secondary" size="sm" onClick={reload}>
-                <RefreshCw className="size-4" />
-                Try again
-              </Button>
-            </span>
-          </div>
-        ) : null}
-
-        {status === 'ready' && projects.length === 0 ? (
-          <EmptyState
-            icon={FolderGit2}
-            title="No projects yet"
-            description="Add a GitHub repository to start working on it here."
-          >
-            <Button variant="brand" onClick={() => setCreateOpen(true)}>
-              <Plus className="size-4" />
-              Create project
-            </Button>
-            <Button variant="secondary" onClick={() => setDialogOpen(true)}>
-              <Plus className="size-4" />
-              Add repository
-            </Button>
-          </EmptyState>
-        ) : null}
-
-        {projects.length > 0 && visibleProjects.length === 0 ? (
-          <EmptyState
-            icon={Search}
-            title="No projects match"
-            description="Try another search term."
-          >
-            <Button variant="ghost" onClick={() => setQuery('')}>
-              Clear search
-            </Button>
-          </EmptyState>
-        ) : null}
-
-        {visibleProjects.length > 0 ? (
-          <ProjectGrid
-            projects={visibleProjects}
-            onAdd={() => setDialogOpen(true)}
-            canAdd={linked}
-          />
-        ) : null}
-      </div>
-
-      <AddProjectDialog open={isDialogOpen} onClose={() => setDialogOpen(false)} />
-      <CreateProjectDialog open={createOpen} onClose={() => setCreateOpen(false)} />
-    </div>
+      <AddProjectDialog open={overlay?.kind === 'add'} onClose={close} />
+      <CreateProjectDialog open={overlay?.kind === 'create'} onClose={close} />
+      {overlay?.kind === 'edit' ? <EditProjectDialog key={overlay.project.id} project={overlay.project} onClose={close} /> : null}
+      {overlay?.kind === 'environment' ? <DevelopmentEnvironmentDialog key={overlay.project.id} projectId={overlay.project.id} onClose={close} /> : null}
+    </Page>
   );
 };

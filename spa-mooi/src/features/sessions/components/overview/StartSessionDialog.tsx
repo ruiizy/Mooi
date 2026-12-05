@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { sessionPath } from '@/app/paths';
+import { useNavigate } from '@tanstack/react-router';
+import { sessionLink } from '@/app/paths';
 import { useAgentConnections } from '@/features/agents/hooks/useAgentConnections';
 import { useGithubLinked } from '@/features/github/hooks/useGithubLinked';
 import { AddProjectDialog } from '@/features/projects/components/AddProjectDialog';
@@ -51,7 +51,7 @@ export const StartSessionDialog = ({ open, initialProjectId, backLink, onClose }
   const handleCreate = (request: CreateSessionRequest) =>
     create(request).then((session) => {
       if (!session) return false;
-      navigate(sessionPath(session.projectId, session.id), { state: backLinkState(backLink) });
+      navigate({ ...sessionLink(session.projectId, session.id), state: backLinkState(backLink) });
       return true;
     });
 

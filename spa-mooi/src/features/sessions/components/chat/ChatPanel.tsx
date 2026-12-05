@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { SessionConfiguration } from '@/features/sessions/types/SessionConfiguration';
 import type { SessionProvider } from '@/features/sessions/types/SessionProvider';
-import { CircleAlert, LoaderCircle } from 'lucide-react';
+import { CircleAlert } from 'lucide-react';
 import { ChatComposer } from '@/features/sessions/components/chat/ChatComposer';
 import { ChatMessageList } from '@/features/sessions/components/chat/ChatMessageList';
 import { AsideStack } from '@/features/sessions/components/chat/AsideStack';
+import { LimitsWaitBar } from '@/features/sessions/components/chat/LimitsWaitBar';
 import { useAsides } from '@/features/sessions/hooks/useAsides';
 import { RecipesButton } from '@/features/recipes/components/RecipesButton';
 import type { SessionStreamState } from '@/features/sessions/lib/openSessionStream';
@@ -12,12 +13,15 @@ import type { PreparedImage } from '@/features/sessions/types/PreparedImage';
 import type { Session } from '@/features/sessions/types/Session';
 import type { SessionPendingRequest } from '@/features/sessions/types/SessionPendingRequest';
 import type { TranscriptEntry } from '@/features/sessions/types/TranscriptEntry';
+import { Spinner } from '@/shared/components/feedback/Spinner';
 
 interface ChatPanelProps {
   session: Session;
   entries: TranscriptEntry[];
   pending: SessionPendingRequest[];
   streamState: SessionStreamState;
+  /** The stream replayed the whole history (see `SessionTranscriptState.synced`). */
+  synced: boolean;
   busy: boolean;
   modelOptions: SessionProvider['models'];
   modelLoading: boolean;
@@ -31,6 +35,8 @@ interface ChatPanelProps {
   onCompact: (instructions?: string) => Promise<boolean>;
   onClear: () => Promise<boolean>;
   onConfigurationChange: (configuration: SessionConfiguration) => void;
+  onContextHandoverChange?: (percent: number | null) => void;
+  onLimitsResumeChange: (autoResume: boolean) => void;
   onAllowPermission: (requestId: string, updatedInput?: Record<string, unknown>) => void;
   onDenyPermission: (requestId: string, message?: string) => void;
   onAnswerQuestion: (requestId: string, answers: Record<string, string | string[]>) => void;
@@ -46,6 +52,7 @@ export const ChatPanel = ({
   entries,
   pending,
   streamState,
+  synced,
   busy,
   modelOptions,
   modelLoading,
@@ -59,6 +66,8 @@ export const ChatPanel = ({
   onCompact,
   onClear,
   onConfigurationChange,
+  onContextHandoverChange,
+  onLimitsResumeChange,
   onAllowPermission,
   onDenyPermission,
   onAnswerQuestion,
@@ -89,7 +98,7 @@ export const ChatPanel = ({
   <div className="flex h-full min-h-0 flex-col">
     {streamState === 'reconnecting' ? (
       <p className="flex shrink-0 items-center gap-2 border-b border-line bg-warning-soft px-4 py-2 text-xs text-warning">
-        <LoaderCircle className="size-3.5 animate-spin" />
+        <Spinner className="size-3.5" />
         Reconnecting to the session stream…
       </p>
     ) : null}
@@ -104,7 +113,8 @@ export const ChatPanel = ({
       providerLabel={session.providerLabel}
       capabilities={session.capabilities}
       working={working || sending}
-      loading={streamState === 'reconnecting' && entries.length === 0}
+      // A session that vanished has no replay to wait for.
+      loaded={synced || session.status === 'closed'}
       busy={busy}
       editableToolInput={session.capabilities.editableToolInput}
       onAllowPermission={onAllowPermission}
@@ -118,6 +128,9 @@ export const ChatPanel = ({
         {actionError}
       </p>
     ) : null}
+
+    {session.limitsWait && session.status === 'ready'
+      ? <LimitsWaitBar wait={session.limitsWait} busy={busy} onAutoResumeChange={onLimitsResumeChange} /> : null}
 
     <AsideStack asides={asides.asides} onDismiss={asides.dismiss} />
 
@@ -148,6 +161,9 @@ export const ChatPanel = ({
       askingAside={asides.answering}
       onAside={(question) => void asides.ask(question)}
       onConfigurationChange={onConfigurationChange}
+      // Factory sessions hand over through their own checkpoints; platform chats have no session branch.
+      contextHandover={session.contextHandover ?? null}
+      onContextHandoverChange={session.kind === 'session' && !session.factory ? onContextHandoverChange : undefined}
       actions={session.kind === 'session' ? <RecipesButton disabled={!canSend} onApply={(text) => send(text)} /> : null}
     />
   </div>

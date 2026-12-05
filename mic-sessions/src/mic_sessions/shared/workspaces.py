@@ -1,7 +1,8 @@
 """Managed session directories, Git clones, release checkouts and index-preserving diffs.
 
 Only marked directories in sessions/<UUID> and production/<operation UUID> belong to this implementation.
-Legacy caches, workspaces and reservations are never reconciled.
+Legacy caches, workspaces and reservations are never reconciled. factories/<factory UUID> holds each
+Software Factory's control checkout, which must outlive restarts: it is removed only with its factory.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from mic_sessions.shared import conventional_commits
 from mic_sessions.shared.env import get_settings
 from mic_sessions.shared.mooi import GitIdentity, Project
 from mic_sessions.shared.web import ApiException
@@ -249,7 +251,7 @@ class Workspaces:
             raise ApiException.bad_request("Invalid branch name")
 
     async def create_workspace(
-        self, project: Project, session_id: UUID, branch: str, token: str,
+        self, project: Project, session_id: UUID, branch: str, token: str, identity: GitIdentity,
     ) -> SessionWorkspace:
         await self.validate_branch(branch)
         await self.validate_branch(project.default_branch)
@@ -262,6 +264,8 @@ class Workspaces:
             path = directory / "repository"
             url = f"https://github.com/{project.full_name}.git"
             await self._git(*_NO_CREDENTIAL_HELPER, "clone", "--no-checkout", url, str(path), auth=token)
+            # Every agent, whatever its provider, commits as the player from its first turn on.
+            await self.set_identity(path, identity)
             remote = f"refs/remotes/origin/{branch}"
             default = f"refs/remotes/origin/{project.default_branch}"
             if await self._git_ok("-C", str(path), "show-ref", "--verify", "--quiet", remote):
@@ -433,7 +437,7 @@ class Workspaces:
             tree = (await self._git("-C", str(workspace), "write-tree", extra_env=env)).strip()
             parent = ("-p", "HEAD") if born else ()
             return (await self._git("-C", str(workspace), "commit-tree", tree, *parent,
-                                    "-m", "Mooi snapshot", extra_env=env)).strip()
+                                    "-m", "chore: mooi snapshot", extra_env=env)).strip()
         finally:
             index.unlink(missing_ok=True)
 
@@ -485,8 +489,11 @@ class Workspaces:
 
         The push is a plain fast-forward of the fetched target: if someone pushed in between it is
         rejected, never forced. On success the session branch is moved onto the published commit,
-        so the workspace keeps working from what the target now holds.
+        so the workspace keeps working from what the target now holds. Every caller publishes through
+        here, so this is where the commit convention is enforced.
         """
+        if not conventional_commits.is_conventional(message):
+            raise ApiException.bad_request(f"The commit title must follow {conventional_commits.describe_rule()}")
         preview = await self.preview_merge(workspace, target, token)
         if preview.conflicts or preview.up_to_date:
             return preview, None
@@ -500,19 +507,152 @@ class Workspaces:
         code, _, detail = await self._run(*_NO_CREDENTIAL_HELPER, "-C", str(workspace), "push", "--porcelain",
                                           "origin", f"{commit}:refs/heads/{target}", auth=token)
         if code != 0:
-            LOG.warning("git push failed with %s: %s", code, detail or "no output")
-            if "rejected" in detail or "non-fast-forward" in detail or "fetch first" in detail:
-                raise ApiException.conflict(f"{target} changed while merging. Try again.")
-            if "403" in detail or "denied" in detail.lower():
-                raise ApiException.forbidden(
-                    f"GitHub refused the push to {target}. Grant the GitHub App write access to "
-                    "repository contents and check the branch protection rules."
-                )
-            raise ApiException.bad_gateway(detail or "The merge could not be pushed")
+            _raise_push_error(target, detail, f"{target} changed while merging. Try again.",
+                              "The merge could not be pushed")
         await self._git("-C", str(workspace), "reset", "--hard", commit)
         await self._git("-C", str(workspace), "update-ref", f"refs/remotes/origin/{target}", commit)
         LOG.info("Workspace %s squashed into %s at %s", workspace, target, commit[:7])
         return preview, commit
+
+    # --- Software Factory: milestone branches and the plan's control checkout ------------------------
+
+    async def push_branch(self, workspace: Path, branch: str, token: str) -> None:
+        """Publishes HEAD as `branch`, never forced: the only push besides `merge`, and never to the
+        default branch (factory milestone branches are `factory/<phase>/<milestone>`)."""
+        await self.validate_branch(branch)
+        code, _, detail = await self._run(*_NO_CREDENTIAL_HELPER, "-C", str(workspace), "push", "--porcelain",
+                                          "origin", f"HEAD:refs/heads/{branch}", auth=token)
+        if code != 0:
+            _raise_push_error(branch, detail, f"{branch} changed on GitHub meanwhile", f"{branch} could not be pushed")
+        LOG.info("Workspace %s pushed to %s", workspace, branch)
+
+    async def checkpoint_commit(self, workspace: Path, message: str, identity: GitIdentity) -> bool:
+        """Commits whatever the agent left uncommitted, so ending a session never loses work. Skipped
+        during a merge, whose half-resolved state must not be committed as if it were done; project
+        hooks are bypassed, as this is a safety net rather than a reviewed commit."""
+        if await self._git_ok("-C", str(workspace), "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+            return False
+        if not (await self._git("-C", str(workspace), "status", "--porcelain")).strip():
+            return False
+        env = _identity_env(identity)
+        await self._git("-C", str(workspace), "add", "-A", extra_env=env)
+        await self._git("-C", str(workspace), "commit", "-q", "--no-verify", "-m", message, extra_env=env)
+        return True
+
+    async def head_commit(self, workspace: Path) -> str:
+        return (await self._git("-C", str(workspace), "rev-parse", "HEAD")).strip()
+
+    async def merge_in_progress(self, workspace: Path) -> bool:
+        return await self._git_ok("-C", str(workspace), "rev-parse", "-q", "--verify", "MERGE_HEAD")
+
+    async def changed_since(self, workspace: Path, commit: str, path: Path) -> bool:
+        """Whether `path` (relative to the workspace) differs from `commit`, committed or not, including
+        a file created since."""
+        if not await self._git_ok("-C", str(workspace), "diff", "--quiet", commit, "--", str(path)):
+            return True
+        listed = await self._git("-C", str(workspace), "status", "--porcelain", "--", str(path))
+        return bool(listed.strip())
+
+    async def integrate(self, workspace: Path, target: str, identity: GitIdentity, token: str) -> list[str]:
+        """Brings the freshly fetched `target` into the checked-out branch. Answers the paths that would
+        conflict, leaving the checkout untouched; an empty list means HEAD now contains `target`."""
+        await self._fetch(workspace, target, token)
+        remote = f"refs/remotes/origin/{target}"
+        if await self._git_ok("-C", str(workspace), "merge-base", "--is-ancestor", remote, "HEAD"):
+            return []
+        code, stdout, detail = await self._run("-C", str(workspace), "merge-tree", "--write-tree", "--name-only",
+                                               "--no-messages", "-z", "HEAD", remote)
+        if code not in (0, 1):
+            LOG.warning("git merge-tree failed with %s: %s", code, detail or "no output")
+            raise ApiException.bad_gateway(detail or "The branches could not be compared")
+        if code == 1:
+            return list(dict.fromkeys(field for field in stdout.split("\0")[1:] if field)) or [target]
+        await self._git("-C", str(workspace), "merge", "--no-edit", "--no-verify", remote,
+                        extra_env=_identity_env(identity))
+        LOG.info("Workspace %s integrated %s", workspace, target)
+        return []
+
+    def _factory_directory(self, factory_id: UUID) -> Path:
+        factories = self.root / "factories"
+        if factories.is_symlink():
+            raise RuntimeError("Managed factories root cannot be a symlink")
+        return factories / str(factory_id)
+
+    async def factory_checkout(self, factory_id: UUID, project_full_name: str, branch: str,
+                               token: str) -> tuple[Path, str]:
+        """The factory's control checkout of `branch`, refreshed to its latest commit: shallow, without
+        blobs until read and sparse on `docs/factory`, so reading the plan costs little on any repository.
+        `reconcile` never sweeps it, so it outlives restarts. Answers its path and the commit read."""
+        await self.validate_branch(branch)
+        directory = self._factory_directory(factory_id)
+        checkout = directory / "repository"
+        if not (checkout / ".git").is_dir():
+            await self.remove_factory_checkout(factory_id)
+            directory.mkdir(parents=True)
+            (directory / ".mooi-factory").write_text(str(factory_id))
+            await self._git(*_NO_CREDENTIAL_HELPER, "clone", "--filter=blob:none", "--no-checkout", "--depth", "1",
+                            "--single-branch", "--branch", branch, "--no-tags",
+                            f"https://github.com/{project_full_name}.git", str(checkout), auth=token)
+            await self._git(*_NO_CREDENTIAL_HELPER, "-C", str(checkout), "sparse-checkout", "set", "docs/factory",
+                            auth=token)
+        await self._git(*_NO_CREDENTIAL_HELPER, "-C", str(checkout), "fetch", "--depth", "1", "--filter=blob:none",
+                        "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", auth=token)
+        remote = f"refs/remotes/origin/{branch}"
+        await self._git(*_NO_CREDENTIAL_HELPER, "-C", str(checkout), "checkout", "--force", "--detach", remote,
+                        auth=token)
+        return checkout, await self.head_commit(checkout)
+
+    async def branch_file(self, checkout: Path, branch: str, path: Path, token: str) -> str | None:
+        """`path` as the remote `branch` holds it now, read through a shallow fetch into the control
+        checkout; None when the branch or the file does not exist."""
+        await self.validate_branch(branch)
+        remote = f"refs/remotes/origin/{branch}"
+        code, _, detail = await self._run(*_NO_CREDENTIAL_HELPER, "-C", str(checkout), "fetch", "--depth", "1",
+                                          "--filter=blob:none", "--no-tags", "origin", f"+refs/heads/{branch}:{remote}",
+                                          auth=token)
+        if code != 0:
+            if "couldn't find remote ref" in detail.lower():
+                return None
+            LOG.warning("git fetch of %s failed with %s: %s", branch, code, detail or "no output")
+            raise ApiException.bad_gateway(detail or f"{branch} could not be fetched")
+        if not (await self._git("-C", str(checkout), "ls-tree", remote, "--", path.as_posix())).strip():
+            return None
+        return await self._git(*_NO_CREDENTIAL_HELPER, "-C", str(checkout), "show", f"{remote}:{path.as_posix()}",
+                               auth=token)
+
+    async def factory_branch_checkout(self, factory_id: UUID, project_full_name: str, branch: str,
+                                      token: str) -> Path:
+        """A fresh working tree of `branch` beside the control checkout, for the platform's own edits of a
+        milestone branch: squashing a milestone that passed its test onto the default branch, or releasing
+        one from `attention`. Blobs arrive on checkout only."""
+        await self.validate_branch(branch)
+        directory = self._factory_directory(factory_id)
+        if directory.is_symlink() or not (directory / ".mooi-factory").is_file():
+            raise RuntimeError("The factory's control checkout must exist before merging")
+        checkout = directory / "branch"
+        await self.remove_factory_branch_checkout(factory_id)
+        await self._git(*_NO_CREDENTIAL_HELPER, "clone", "--filter=blob:none", "--single-branch", "--branch", branch,
+                        "--no-tags", f"https://github.com/{project_full_name}.git", str(checkout), auth=token)
+        return checkout
+
+    async def remove_factory_branch_checkout(self, factory_id: UUID) -> None:
+        checkout = self._factory_directory(factory_id) / "branch"
+        if checkout.is_symlink():
+            raise RuntimeError("Refusing a symlink in the factory checkout path")
+        if checkout.exists():
+            await asyncio.to_thread(shutil.rmtree, checkout)
+
+    async def remove_factory_checkout(self, factory_id: UUID) -> None:
+        directory = self._factory_directory(factory_id)
+        if directory.is_symlink():
+            raise RuntimeError("Refusing a symlink in the factory checkout path")
+        if not directory.exists():
+            return
+        marker = directory / ".mooi-factory"
+        if marker.is_file() and not marker.is_symlink() and marker.read_text() == str(factory_id):
+            await asyncio.to_thread(shutil.rmtree, directory)
+        else:
+            raise RuntimeError("Refusing to remove an unowned factory directory")
 
     # --- inspection ------------------------------------------------------------------------------
 
@@ -758,6 +898,18 @@ class Workspaces:
         return await asyncio.to_thread(store)
 
 
+def _raise_push_error(branch: str, detail: str, rejected: str, failed: str) -> None:
+    LOG.warning("git push failed: %s", detail or "no output")
+    if "rejected" in detail or "non-fast-forward" in detail or "fetch first" in detail:
+        raise ApiException.conflict(rejected)
+    if "403" in detail or "denied" in detail.lower():
+        raise ApiException.forbidden(
+            f"GitHub refused the push to {branch}. Grant the GitHub App write access to "
+            "repository contents and check the branch protection rules."
+        )
+    raise ApiException.bad_gateway(detail or failed)
+
+
 def _visible_pathspec() -> list[str]:
     """Pathspec of the whole tree minus the excluded directories, at any depth."""
     return [".", *(f":(exclude,glob)**/{directory.strip('/')}/**"
@@ -782,9 +934,9 @@ def get_workspaces() -> Workspaces:
 
 
 async def create_workspace(
-    project: Project, session_id: UUID, branch: str, token: str,
+    project: Project, session_id: UUID, branch: str, token: str, identity: GitIdentity,
 ) -> SessionWorkspace:
-    return await get_workspaces().create_workspace(project, session_id, branch, token)
+    return await get_workspaces().create_workspace(project, session_id, branch, token, identity)
 
 
 async def remove_workspace(session_id: UUID) -> None:
@@ -831,3 +983,47 @@ async def merge(
 
 async def set_identity(workspace: Path, identity: GitIdentity) -> None:
     await get_workspaces().set_identity(workspace, identity)
+
+
+async def push_branch(workspace: Path, branch: str, token: str) -> None:
+    await get_workspaces().push_branch(workspace, branch, token)
+
+
+async def checkpoint_commit(workspace: Path, message: str, identity: GitIdentity) -> bool:
+    return await get_workspaces().checkpoint_commit(workspace, message, identity)
+
+
+async def head_commit(workspace: Path) -> str:
+    return await get_workspaces().head_commit(workspace)
+
+
+async def merge_in_progress(workspace: Path) -> bool:
+    return await get_workspaces().merge_in_progress(workspace)
+
+
+async def changed_since(workspace: Path, commit: str, path: Path) -> bool:
+    return await get_workspaces().changed_since(workspace, commit, path)
+
+
+async def integrate(workspace: Path, target: str, identity: GitIdentity, token: str) -> list[str]:
+    return await get_workspaces().integrate(workspace, target, identity, token)
+
+
+async def factory_checkout(factory_id: UUID, project_full_name: str, branch: str, token: str) -> tuple[Path, str]:
+    return await get_workspaces().factory_checkout(factory_id, project_full_name, branch, token)
+
+
+async def remove_factory_checkout(factory_id: UUID) -> None:
+    await get_workspaces().remove_factory_checkout(factory_id)
+
+
+async def branch_file(checkout: Path, branch: str, path: Path, token: str) -> str | None:
+    return await get_workspaces().branch_file(checkout, branch, path, token)
+
+
+async def factory_branch_checkout(factory_id: UUID, project_full_name: str, branch: str, token: str) -> Path:
+    return await get_workspaces().factory_branch_checkout(factory_id, project_full_name, branch, token)
+
+
+async def remove_factory_branch_checkout(factory_id: UUID) -> None:
+    await get_workspaces().remove_factory_branch_checkout(factory_id)

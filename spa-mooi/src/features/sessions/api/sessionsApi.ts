@@ -21,13 +21,14 @@ import { apiErrorMessage } from '@/shared/utils/apiErrorMessage';
 const sessionsPath = (projectId?: string) =>
   projectId ? `/sessions?projectId=${encodeURIComponent(projectId)}` : '/sessions';
 const workspacesPath = (projectId: string) => `/sessions/workspaces?projectId=${encodeURIComponent(projectId)}`;
-const sessionPath = (sessionId: string) => `/sessions/${sessionId}`;
+const sessionLink = (sessionId: string) => `/sessions/${sessionId}`;
 const messagesPath = (sessionId: string) => `/sessions/${sessionId}/messages`;
 const queuePath = (sessionId: string) => `/sessions/${sessionId}/queue`;
 const queuedMessagePath = (sessionId: string, messageId: string) =>
   `/sessions/${sessionId}/queue/${encodeURIComponent(messageId)}`;
 const imagePath = (sessionId: string, imageId: string) => `/sessions/${sessionId}/images/${imageId}`;
 const configurationPath = (sessionId: string) => `/sessions/${sessionId}/configuration`;
+const limitsResumePath = (sessionId: string) => `/sessions/${sessionId}/limits-resume`;
 const interruptPath = (sessionId: string) => `/sessions/${sessionId}/interrupt`;
 const recoverPath = (sessionId: string) => `/sessions/${sessionId}/recover`;
 const compactPath = (sessionId: string) => `/sessions/${sessionId}/compact`;
@@ -58,7 +59,7 @@ export const fetchSessions = async (projectId?: string): Promise<Session[]> => {
 };
 
 export const fetchSession = async (sessionId: string): Promise<Session> => {
-  const response = await sessionsFetch(sessionPath(sessionId));
+  const response = await sessionsFetch(sessionLink(sessionId));
 
   if (!response.ok) {
     throw new Error(await apiErrorMessage(response, 'Could not load this session.'));
@@ -82,7 +83,7 @@ export const createSession = async (request: CreateSessionRequest): Promise<Sess
 };
 
 export const closeSession = async (sessionId: string): Promise<void> => {
-  const response = await sessionsFetch(sessionPath(sessionId), { method: 'DELETE' });
+  const response = await sessionsFetch(sessionLink(sessionId), { method: 'DELETE' });
 
   if (!response.ok) {
     throw new Error(await apiErrorMessage(response, 'Could not close this session.'));
@@ -140,6 +141,32 @@ export const updateSessionConfiguration = async (sessionId: string, configuratio
     throw new Error(await apiErrorMessage(response, 'Could not change the session configuration.'));
   }
 
+  return (await response.json()) as Session;
+};
+
+/** `null` turns the handover off; it applies at once, even during a turn. */
+export const updateSessionContextHandover = async (sessionId: string, contextHandover: number | null): Promise<Session> => {
+  const response = await sessionsFetch(configurationPath(sessionId), {
+    method: 'PATCH',
+    headers: jsonHeaders,
+    body: JSON.stringify({ contextHandover }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await apiErrorMessage(response, 'Could not change the context handover.'));
+  }
+
+  return (await response.json()) as Session;
+};
+
+/** Whether a turn stopped on spent usage limits continues by itself once they renew. */
+export const updateSessionLimitsResume = async (sessionId: string, autoResume: boolean): Promise<Session> => {
+  const response = await sessionsFetch(limitsResumePath(sessionId), {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ autoResume }),
+  });
+  if (!response.ok) throw new Error(await apiErrorMessage(response, 'Could not change the automatic resume.'));
   return (await response.json()) as Session;
 };
 
@@ -282,13 +309,13 @@ export const fetchSessionProvider = async (provider: string, connectionId: strin
 };
 
 export const startDeployment = async (sessionId: string): Promise<DeploymentSnapshot> => {
-  const response = await sessionsFetch(`${sessionPath(sessionId)}/deployment/start`, { method: 'POST' });
+  const response = await sessionsFetch(`${sessionLink(sessionId)}/deployment/start`, { method: 'POST' });
   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Could not start the deployment.'));
   return (await response.json()) as DeploymentSnapshot;
 };
 
 export const changeDeploymentSetup = async (sessionId: string, instructions: string): Promise<DeploymentSnapshot> => {
-  const response = await sessionsFetch(`${sessionPath(sessionId)}/deployment/setup`, {
+  const response = await sessionsFetch(`${sessionLink(sessionId)}/deployment/setup`, {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify({ instructions }),
@@ -298,7 +325,7 @@ export const changeDeploymentSetup = async (sessionId: string, instructions: str
 };
 
 export const stopDeployment = async (sessionId: string): Promise<DeploymentSnapshot> => {
-  const response = await sessionsFetch(`${sessionPath(sessionId)}/deployment/stop`, { method: 'POST' });
+  const response = await sessionsFetch(`${sessionLink(sessionId)}/deployment/stop`, { method: 'POST' });
   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Could not stop the deployment.'));
   return (await response.json()) as DeploymentSnapshot;
 };
@@ -310,13 +337,13 @@ export const fetchWorkspaces = async (projectId: string): Promise<WorkspaceOverv
 };
 
 export const checkMerge = async (sessionId: string): Promise<MergeResult> => {
-  const response = await sessionsFetch(`${sessionPath(sessionId)}/merge/check`, { method: 'POST' });
+  const response = await sessionsFetch(`${sessionLink(sessionId)}/merge/check`, { method: 'POST' });
   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Could not check the merge.'));
   return (await response.json()) as MergeResult;
 };
 
 export const mergeSession = async (sessionId: string, message: string): Promise<MergeResult> => {
-  const response = await sessionsFetch(`${sessionPath(sessionId)}/merge`, {
+  const response = await sessionsFetch(`${sessionLink(sessionId)}/merge`, {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify({ message }),
@@ -326,7 +353,7 @@ export const mergeSession = async (sessionId: string, message: string): Promise<
 };
 
 export const resolveMergeConflicts = async (sessionId: string): Promise<SendMessageResponse> => {
-  const response = await sessionsFetch(`${sessionPath(sessionId)}/merge/resolve`, { method: 'POST' });
+  const response = await sessionsFetch(`${sessionLink(sessionId)}/merge/resolve`, { method: 'POST' });
   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Could not start resolving the conflicts.'));
   return (await response.json()) as SendMessageResponse;
 };

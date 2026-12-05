@@ -1,20 +1,21 @@
-import { isRouteErrorResponse, Link, useRouteError } from 'react-router-dom';
+import { Link, type ErrorComponentProps } from '@tanstack/react-router';
 import { TriangleAlert } from 'lucide-react';
 import { ROUTES } from '@/app/routes';
-import { Button } from '@/shared/components/Button';
+import { Button } from '@/shared/components/actions/Button';
 import { buttonStyles } from '@/shared/styles/buttonStyles';
 
 const describe = (error: unknown): string => {
-  if (isRouteErrorResponse(error)) return `${error.status} ${error.statusText}`.trim();
   if (error instanceof Error) return error.message;
-  return 'Unknown error';
+  return typeof error === 'string' && error ? error : 'Unknown error';
 };
 
 const reload = () => window.location.reload();
 
-/** Root route error boundary: replaces React Router's default error screen with a recoverable one. */
-export const RouteErrorBoundary = () => {
-  const error = useRouteError();
+/**
+ * The error boundary of the route trees and of the shell itself: when there is no shell left to keep
+ * (see `ScreenError` for a single screen), a recoverable full screen replaces the router's default.
+ */
+export const RouteErrorBoundary = ({ error }: ErrorComponentProps) => {
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col items-center px-4 py-24 text-center lg:px-6">
@@ -22,7 +23,7 @@ export const RouteErrorBoundary = () => {
         <TriangleAlert className="size-6" />
       </span>
 
-      <h1 className="mt-8 text-2xl font-extrabold tracking-[-0.03em] text-balance text-ink sm:text-3xl">
+      <h1 className="mt-8 text-title text-balance text-ink sm:text-large-title">
         Something went wrong
       </h1>
       <p className="mt-3 max-w-md text-base leading-relaxed text-ink-muted">

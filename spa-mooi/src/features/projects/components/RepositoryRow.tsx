@@ -1,7 +1,7 @@
 import { Check } from 'lucide-react';
 import type { GithubRepository } from '@/features/github/types/GithubRepository';
-import { Button } from '@/shared/components/Button';
-import { Initials } from '@/shared/components/Initials';
+import { Button } from '@/shared/components/actions/Button';
+import { Initials } from '@/shared/components/data-display/Initials';
 import { cn } from '@/shared/utils/cn';
 import { formatDate } from '@/shared/utils/formatDate';
 
@@ -25,7 +25,7 @@ export const RepositoryRow = ({ repository, added, onSelect }: RepositoryRowProp
     <li
       className={cn(
         'flex items-center gap-3 rounded-control px-2.5 py-2.5 transition',
-        added ? 'bg-surface-2' : 'hover:bg-surface-2',
+        added ? 'bg-surface-2' : 'hover-device:hover:bg-surface-2',
       )}
     >
       <Initials value={shortName} size="md" />
@@ -37,12 +37,12 @@ export const RepositoryRow = ({ repository, added, onSelect }: RepositoryRowProp
             {repository.isPrivate ? 'Private' : 'Public'}
           </span>
         </p>
-        {meta ? <p className="mt-0.5 truncate text-[11px] text-ink-subtle">{meta}</p> : null}
+        {meta ? <p className="mt-0.5 truncate text-caption text-ink-subtle">{meta}</p> : null}
       </div>
 
       <span className="shrink-0">
         {added ? (
-          <span className="inline-flex items-center gap-1.5 rounded-control bg-success-soft px-3 py-2 text-[13px] font-bold text-success">
+          <span className="inline-flex items-center gap-1.5 rounded-control bg-success-soft px-3 py-2 text-footnote font-bold text-success">
             <Check className="size-3.5" />
             In your workspace
           </span>

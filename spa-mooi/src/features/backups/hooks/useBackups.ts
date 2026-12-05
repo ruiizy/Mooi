@@ -10,6 +10,7 @@ export const useBackups = () => {
   const [pages, setPages] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
 
@@ -24,7 +25,7 @@ export const useBackups = () => {
         setError(null);
       })
       .catch((failure: Error) => { if (active) setError(failure.message); })
-      .finally(() => { if (active) setLoading(false); });
+      .finally(() => { if (active) { setLoading(false); setLoaded(true); } });
     setLoading(true);
     void refresh();
     return () => { active = false; };
@@ -33,5 +34,5 @@ export const useBackups = () => {
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   const loadMore = useCallback(() => setPages((value) => value + 1), []);
 
-  return { backups, hasMore, loading, error, reload, loadMore };
+  return { backups, hasMore, loading, loaded, error, reload, loadMore };
 };

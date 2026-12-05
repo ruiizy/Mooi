@@ -23,7 +23,8 @@ import { slashCommandOptionId } from '@/features/sessions/lib/slashCommandOption
 import { slashCommands } from '@/features/sessions/lib/slashCommands';
 import type { ParsedSlashCommand } from '@/features/sessions/types/ParsedSlashCommand';
 import type { SlashCommand } from '@/features/sessions/types/SlashCommand';
-import { Button } from '@/shared/components/Button';
+import { Button } from '@/shared/components/actions/Button';
+import { TruncatedText } from '@/shared/components/data-display/TruncatedText';
 import { cn } from '@/shared/utils/cn';
 import { compactInstructions } from '@/features/sessions/lib/compactCommand';
 
@@ -59,6 +60,9 @@ interface ChatComposerProps {
   askingAside?: boolean;
   onAside: (question: string) => void;
   onConfigurationChange: (configuration: SessionConfiguration) => void;
+  /** Development sessions only: the context percent that makes the agent hand its work over. */
+  contextHandover?: number | null;
+  onContextHandoverChange?: (percent: number | null) => void;
   /** Extra toolbar actions next to the context indicator, e.g. applying a recipe. */
   actions?: ReactNode;
 }
@@ -98,6 +102,8 @@ export const ChatComposer = ({
   askingAside = false,
   onAside,
   onConfigurationChange,
+  contextHandover,
+  onContextHandoverChange,
   actions,
 }: ChatComposerProps) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -111,6 +117,9 @@ export const ChatComposer = ({
   const draft = useImageDraft();
 
   const effortOptions = modelOptions.find((option) => option.id === model)?.efforts ?? [];
+  const modelChoices = modelOptions.map((option) => ({ value: option.id, label: option.label }));
+  const effortChoices = effortOptions.map((option) => ({ value: option, label: option }));
+  const changeEffort = (value: string) => onConfigurationChange({ model, effort: value || null });
   const configurationDisabled = deploying || busy || status === 'closed' || status === 'failed' || status === 'compacting' || modelLoading || Boolean(modelError);
 
   const changeModel = (nextModel: string) => {
@@ -243,7 +252,7 @@ export const ChatComposer = ({
   };
 
   return (
-    <div className="mx-auto w-full max-w-[60rem] shrink-0 px-2.5 pt-2 pb-[max(0.625rem,var(--safe-bottom))] sm:px-8 sm:pt-3 sm:pb-6">
+    <div data-keyboard-dock className="mx-auto w-full max-w-[60rem] shrink-0 px-2.5 pt-2 pb-[max(0.625rem,var(--safe-bottom))] sm:px-8 sm:pt-3 sm:pb-6">
       <QueuedMessageStack messages={queue} disabled={busy} onEdit={(message) => void edit(message)}
         onRemove={(messageId) => void onUnqueue(messageId)} />
       <div
@@ -351,40 +360,37 @@ export const ChatComposer = ({
         <div className="relative flex items-center gap-1 px-1.5 pb-1.5 sm:gap-2 sm:px-2 sm:pb-2">
           <ChatUsageIndicators usage={usage} loading={status === 'provisioning' || status === 'compacting'}
             actionsDisabled={busy || deploying || status !== 'ready' || !hasConversation}
-            onCompact={onCompact} onClear={onClear} />
+            onCompact={onCompact} onClear={onClear} contextHandover={contextHandover}
+            contextHandoverDisabled={busy || status === 'closed' || status === 'failed'}
+            onContextHandoverChange={onContextHandoverChange} />
           {actions}
           {modelOptions.length > 0 ? (
             <div className="flex min-w-0 flex-1 sm:hidden">
-              <ComposerModelMenu model={model} effort={effort} effortOptions={effortOptions}
-                modelOptions={modelOptions.map((option) => ({ value: option.id, label: option.label }))}
-                onModelChange={changeModel} onEffortChange={(value) => onConfigurationChange({ model, effort: value || null })}
-                disabled={configurationDisabled} />
+              <ComposerModelMenu model={model} effort={effort} effortOptions={effortChoices} modelOptions={modelChoices}
+                onModelChange={changeModel} onEffortChange={changeEffort} disabled={configurationDisabled} />
             </div>
           ) : null}
           <div className={cn('min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] sm:flex sm:gap-2 [&::-webkit-scrollbar]:hidden',
             modelOptions.length > 0 ? 'hidden' : 'flex')}>
           {modelOptions.length > 0 ? (
             <>
-              <ComposerSelect value={model} options={modelOptions.map((option) => ({ value: option.id, label: option.label }))}
-                onChange={changeModel} disabled={configurationDisabled} ariaLabel="Agent model"
-                describedBy={modelError ? 'model-error' : undefined} />
-              {modelError ? <span id="model-error" className="sr-only">{modelError}</span> : null}
+              <ComposerSelect value={model} options={modelChoices} onChange={changeModel} disabled={configurationDisabled} label="Agent model" />
+              {modelError ? <span className="sr-only" role="status">{modelError}</span> : null}
             </>
           ) : modelLoading ? (
             <span className="text-xs text-ink-subtle" role="status">Loading models…</span>
           ) : modelError ? (
-            <span className="max-w-[16rem] truncate text-xs text-danger" role="alert" title={modelError}>{modelError}</span>
+            <span role="alert" className="max-w-[16rem] min-w-0 text-caption text-danger"><TruncatedText text={modelError} /></span>
           ) : null}
 
           {effortOptions.length > 0 ? (
-            <ComposerSelect value={effort ?? ''} options={effortOptions.map((option) => ({ value: option, label: option }))}
-              onChange={(value) => onConfigurationChange({ model, effort: value || null })}
-              disabled={configurationDisabled} ariaLabel="Agent effort" caption="Effort" />
+            <ComposerSelect value={effort ?? ''} options={effortChoices} onChange={changeEffort}
+              disabled={configurationDisabled} label="Agent effort" caption="Effort" />
           ) : null}
           </div>
 
           <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
-            {!activeTurn && !blocked ? <span className="mr-1 hidden items-center gap-1 text-[11px] text-ink-subtle lg:flex"><kbd className="rounded border border-line bg-surface-2 px-1 font-mono text-[10px]">Enter</kbd> {queueing ? 'to queue' : 'to send'} · <kbd className="rounded border border-line bg-surface-2 px-1 font-mono text-[10px]">Shift</kbd>+<kbd className="rounded border border-line bg-surface-2 px-1 font-mono text-[10px]">Enter</kbd> new line</span> : null}
+            {!activeTurn && !blocked ? <span className="mr-1 hidden items-center gap-1 text-caption text-ink-subtle lg:flex"><kbd className="rounded border border-line bg-surface-2 px-1 font-mono text-mono">Enter</kbd> {queueing ? 'to queue' : 'to send'} · <kbd className="rounded border border-line bg-surface-2 px-1 font-mono text-mono">Shift</kbd>+<kbd className="rounded border border-line bg-surface-2 px-1 font-mono text-mono">Enter</kbd> new line</span> : null}
 
             {acceptsImages && !blocked ? (
               <AttachImageButton onPick={attach} disabled={!canAttach} reason={imagesReason} className="max-sm:size-10" />
@@ -393,12 +399,12 @@ export const ChatComposer = ({
             {!blocked ? <DictationButton field={textareaRef} dictation={dictation} className="max-sm:size-10" /> : null}
 
             {activeTurn && aside ? (
-              <Button variant="brand" onClick={() => void submit()} disabled={!asideReady} ariaLabel="Ask side question"
+              <Button variant="brand" onClick={() => void submit()} disabled={!asideReady} ariaLabel="Ask side question" keepsKeyboard
                 className="size-10 shrink-0 p-0 sm:size-11">
                 <MessageCircleQuestion className="size-4" />
               </Button>
             ) : activeTurn && !blocked && sendable ? (
-              <Button variant="brand" onClick={() => void submit()} disabled={busy} ariaLabel="Queue message"
+              <Button variant="brand" onClick={() => void submit()} disabled={busy} ariaLabel="Queue message" keepsKeyboard
                 className="size-10 shrink-0 p-0 sm:size-11">
                 <ListPlus className="size-4" />
               </Button>
@@ -410,6 +416,7 @@ export const ChatComposer = ({
                 onClick={() => void onInterrupt()}
                 disabled={busy || !canInterrupt}
                 ariaLabel="Stop turn"
+                keepsKeyboard
                 className="size-10 shrink-0 p-0 sm:size-11"
               >
                 <Square className="size-4" />
@@ -426,6 +433,7 @@ export const ChatComposer = ({
                 onClick={submit}
                 disabled={aside ? !asideReady : busy || !sendable}
                 ariaLabel={aside ? 'Ask side question' : queueing ? 'Queue message' : 'Send message'}
+                keepsKeyboard
                 className="size-10 shrink-0 p-0 sm:size-11"
               >
                 {aside ? <MessageCircleQuestion className="size-4" /> : queueing ? <ListPlus className="size-4" /> : <ArrowUp className="size-4" />}

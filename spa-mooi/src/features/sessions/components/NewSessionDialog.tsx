@@ -4,9 +4,13 @@ import type { AgentConnection } from '@/features/agents/types/AgentConnection';
 import type { Project } from '@/features/projects/types/Project';
 import { AgentModelFields } from '@/features/sessions/components/AgentModelFields';
 import { useAgentModelChoice } from '@/features/sessions/hooks/useAgentModelChoice';
+import { contextHandoverOptions, parseContextHandover } from '@/features/sessions/lib/contextHandover';
 import type { CreateSessionRequest } from '@/features/sessions/types/CreateSessionRequest';
-import { Button } from '@/shared/components/Button';
-import { Modal } from '@/shared/components/Modal';
+import { Button } from '@/shared/components/actions/Button';
+import { Alert } from '@/shared/components/feedback/Alert';
+import { SelectField } from '@/shared/components/forms/select/SelectField';
+import { TextField } from '@/shared/components/forms/TextField';
+import { Dialog } from '@/shared/components/overlays/dialog/Dialog';
 
 interface NewSessionDialogProps {
   open: boolean;
@@ -62,6 +66,8 @@ export const NewSessionDialog = ({
   const [branch, setBranch] = useState('');
   const [refreshingConnections, setRefreshingConnections] = useState(false);
   const choice = useAgentModelChoice(open, connections);
+  const [contextHandover, setContextHandover] = useState<number | null>(null);
+  const defaultContextHandover = choice.selectedProvider?.defaultContextHandover ?? null;
   const wasOpenRef = useRef(false);
   const branchEditedRef = useRef(false);
   const projectName = project?.name ?? null;
@@ -81,6 +87,11 @@ export const NewSessionDialog = ({
     wasOpenRef.current = open;
   }, [open, projectName, onRefreshConnections]);
 
+  // Each provider's catalog carries the administrator's default: a new account or adapter starts from it.
+  useEffect(() => {
+    setContextHandover(defaultContextHandover);
+  }, [defaultContextHandover, choice.selectedProvider]);
+
   const canSubmit = !refreshingConnections && Boolean(project) && choice.ready && branch.trim().length > 0;
 
   const handleSubmit = () => {
@@ -95,6 +106,7 @@ export const NewSessionDialog = ({
       connectionId: choice.connectionId,
       model: choice.model,
       effort: choice.effort || null,
+      contextHandover,
       branch: branch.trim(),
     }).then((succeeded) => {
       if (succeeded) {
@@ -104,7 +116,7 @@ export const NewSessionDialog = ({
   };
 
   return (
-    <Modal
+    <Dialog
       open={open}
       onClose={onClose}
       title="New session"
@@ -123,43 +135,31 @@ export const NewSessionDialog = ({
     >
       <div className="flex flex-col gap-5">
         {projectPicker ? <div className="flex flex-col gap-2">
-          <span className="text-xs font-medium text-ink-muted">Project</span>
+          <span className="text-footnote font-medium text-ink-muted">Project</span>
           {projectPicker}
         </div> : null}
 
         <AgentModelFields choice={choice} onLeave={onClose} />
 
-        {connections.length > 0 ? <label className="flex flex-col gap-2">
-          <span className="text-xs font-medium text-ink-muted">Branch</span>
-          <span className="flex h-12 w-full items-center gap-2 rounded-control border border-line bg-surface-2 px-3 transition focus-within:border-brand/50">
-            <GitBranch className="size-4 shrink-0 text-ink-subtle" />
-            <input
-              value={branch}
-              onChange={(event) => {
-                branchEditedRef.current = true;
-                setBranch(event.target.value);
-              }}
-              placeholder="feat/my-change"
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              aria-label="Branch name"
-              maxLength={MAX_BRANCH_LENGTH}
-              className="h-full w-full min-w-0 bg-transparent font-mono text-sm text-ink placeholder:text-ink-subtle focus:outline-none"
-            />
-          </span>
-          <span className="text-xs text-ink-subtle">
-            Created from {project?.defaultBranch ?? 'the default branch'}. Reusing this branch replaces its previous live session safely; the remote branch is never deleted.
-          </span>
-        </label> : null}
+        {choice.selectedProvider && !choice.selectedProvider.unavailable ? (
+          <SelectField label="Context handover" value={contextHandover == null ? '' : String(contextHandover)}
+            options={contextHandoverOptions(contextHandover)} onChange={(value) => setContextHandover(parseContextHandover(value))}
+            hint="Past this context, the agent wraps up and leaves a progress file in docs/progress/ so a fresh conversation continues the task. You can change it later from the chat." />
+        ) : null}
+
+        {connections.length > 0 ? (
+          <TextField label="Branch" value={branch} mono placeholder="feat/my-change" autoComplete="off" autoCapitalize="none"
+            spellCheck={false} enterKeyHint="done" maxLength={MAX_BRANCH_LENGTH}
+            leading={<GitBranch aria-hidden className="size-4 shrink-0 text-ink-subtle" />}
+            onChange={(value) => {
+              branchEditedRef.current = true;
+              setBranch(value);
+            }}
+            hint={`Created from ${project?.defaultBranch ?? 'the default branch'}. Reusing this branch replaces its previous live session safely; the remote branch is never deleted.`} />
+        ) : null}
       </div>
 
-      {actionError ? (
-        <p className="mt-4 rounded-control border border-danger/30 bg-danger-soft px-4 py-2.5 text-sm text-danger">
-          {actionError}
-        </p>
-      ) : null}
-    </Modal>
+      {actionError ? <Alert tone="danger" className="mt-4">{actionError}</Alert> : null}
+    </Dialog>
   );
 };

@@ -13,6 +13,8 @@ export type SessionEventType =
   | 'session.compaction'
   | 'merge.completed'
   | 'commit.suggestion.updated'
+  | 'session.opened'
+  | 'session.limits'
   | 'agent.activity'
   | 'message.user'
   | 'assistant.delta'

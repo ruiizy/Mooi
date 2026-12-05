@@ -1,17 +1,18 @@
 import { useMemo, useState } from 'react';
-import { ChefHat, LoaderCircle, RefreshCw } from 'lucide-react';
+import { ChefHat, RefreshCw } from 'lucide-react';
 import { RecipeList } from '@/features/recipes/components/RecipeList';
 import { RecipeMarketplaceChips } from '@/features/recipes/components/RecipeMarketplaceChips';
 import { RecipePreview } from '@/features/recipes/components/RecipePreview';
 import { useMarketplaceRecipes } from '@/features/recipes/hooks/useMarketplaceRecipes';
 import { matchesRecipeQuery } from '@/features/recipes/lib/matchesRecipeQuery';
 import { recipePrompt } from '@/features/recipes/lib/recipePrompt';
-import { Button } from '@/shared/components/Button';
-import { Modal } from '@/shared/components/Modal';
-import { SearchInput } from '@/shared/components/SearchInput';
+import { Button } from '@/shared/components/actions/Button';
+import { Dialog } from '@/shared/components/overlays/dialog/Dialog';
+import { SearchInput } from '@/shared/components/forms/SearchInput';
 import { iconAction } from '@/shared/styles/iconAction';
 import { cn } from '@/shared/utils/cn';
 import { useRecipesStore } from '@/stores/recipesStore';
+import { Spinner } from '@/shared/components/feedback/Spinner';
 
 interface RecipesDialogProps {
   onClose: () => void;
@@ -51,7 +52,7 @@ export const RecipesDialog = ({ onClose, initialMarketplaceId, onApply, applyDis
   };
 
   return (
-    <Modal open onClose={onClose} size="xl" title={onApply ? 'Apply a recipe' : 'Recipes'}
+    <Dialog open onClose={onClose} size="xl" title={onApply ? 'Apply a recipe' : 'Recipes'}
       description={onApply
         ? 'Pick a recipe and the agent adapts it to this project. Applying one again reviews and completes it.'
         : 'Reusable implementation recipes from your marketplaces.'}
@@ -59,7 +60,7 @@ export const RecipesDialog = ({ onClose, initialMarketplaceId, onApply, applyDis
         <Button variant="ghost" onClick={onClose}>{onApply ? 'Cancel' : 'Close'}</Button>
         {onApply ? (
           <Button variant="brand" onClick={() => void apply()} disabled={!selected || applying || applyDisabled}>
-            {applying ? <LoaderCircle className="size-4 animate-spin" /> : <ChefHat className="size-4" />}
+            {applying ? <Spinner className="size-4" /> : <ChefHat className="size-4" />}
             Apply recipe
           </Button>
         ) : null}
@@ -98,6 +99,6 @@ export const RecipesDialog = ({ onClose, initialMarketplaceId, onApply, applyDis
 
         {state.status === 'error' && state.recipes.length > 0 ? <p role="alert" className="text-sm text-danger">{state.error}</p> : null}
       </div>
-    </Modal>
+    </Dialog>
   );
 };

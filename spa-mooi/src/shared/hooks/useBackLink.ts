@@ -1,18 +1,24 @@
-import { useLocation } from 'react-router-dom';
+import { useRouterState } from '@tanstack/react-router';
 import type { BackLink } from '@/shared/types/BackLink';
 
-const isBackLink = (value: unknown): value is BackLink =>
-  typeof value === 'object' && value !== null
-  && typeof (value as BackLink).to === 'string' && (value as BackLink).to.startsWith('/') && !(value as BackLink).to.startsWith('//')
-  && typeof (value as BackLink).label === 'string';
+/** History state outlives the code that wrote it (reloads, old entries): only a well-formed in-app link is trusted. */
+const isBackLink = (value: unknown): value is BackLink => {
+  if (typeof value !== 'object' || value === null) return false;
+  const { link, label } = value as Partial<BackLink>;
+  const to = (link as { to?: unknown } | undefined)?.to;
+  return typeof label === 'string' && typeof to === 'string' && to.startsWith('/') && !to.startsWith('//');
+};
+
+/** The back destination the opening screen left in the history state with `backLinkState`, if any. */
+export const useStoredBackLink = (): BackLink | undefined =>
+  useRouterState({
+    select: (state) => (isBackLink(state.location.state.backLink) ? state.location.state.backLink : undefined),
+    // The entry's own object: a new one only when the location changes.
+    structuralSharing: false,
+  });
 
 /**
- * The back destination the opening screen left in the router state with `backLinkState` (it survives
- * reloads of the same history entry), or `fallback` for deep links and every other way in.
+ * The back destination the opening screen left in the history state (it survives reloads of the
+ * same history entry), or `fallback` for deep links and every other way in.
  */
-export const useBackLink = (fallback: BackLink): BackLink => {
-  const state: unknown = useLocation().state;
-  const backLink = typeof state === 'object' && state !== null ? (state as { backLink?: unknown }).backLink : undefined;
-
-  return isBackLink(backLink) ? backLink : fallback;
-};
+export const useBackLink = (fallback: BackLink): BackLink => useStoredBackLink() ?? fallback;

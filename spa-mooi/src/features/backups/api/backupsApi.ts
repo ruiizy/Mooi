@@ -22,7 +22,7 @@ const done = async (response: Response, fallback: string): Promise<void> => {
   if (!response.ok) throw new Error(await apiErrorMessage(response, fallback));
 };
 
-const backupPath = (projectId: string, backupId: string): string =>
+const backupLink = (projectId: string, backupId: string): string =>
   `${backupsPath(projectId)}/backups/${encodeURIComponent(backupId)}`;
 
 export const fetchBackupOverview = async (projectId: string): Promise<BackupOverview> =>
@@ -55,14 +55,14 @@ export const createBackup = async (projectId: string): Promise<BackupSnapshot> =
   read(await sessionsFetch(`${backupsPath(projectId)}/backups`, { method: 'POST' }), 'Could not start the backup.');
 
 export const restoreBackup = async (projectId: string, backupId: string, target: RestoreTarget): Promise<BackupSnapshot> =>
-  read(await sessionsFetch(`${backupPath(projectId, backupId)}/restore`, {
+  read(await sessionsFetch(`${backupLink(projectId, backupId)}/restore`, {
     method: 'POST', headers: jsonHeaders, body: JSON.stringify({ target }),
   }), 'Could not start the restore.');
 
 /** Runs delete.sh; the record disappears once the stored data is gone. */
 export const deleteBackupData = async (projectId: string, backupId: string): Promise<BackupSnapshot> =>
-  read(await sessionsFetch(`${backupPath(projectId, backupId)}/delete`, { method: 'POST' }), 'Could not delete the backup.');
+  read(await sessionsFetch(`${backupLink(projectId, backupId)}/delete`, { method: 'POST' }), 'Could not delete the backup.');
 
 /** Forgets the record without touching the stored data. */
 export const forgetBackup = async (projectId: string, backupId: string): Promise<void> =>
-  done(await sessionsFetch(backupPath(projectId, backupId), { method: 'DELETE' }), 'Could not remove the backup record.');
+  done(await sessionsFetch(backupLink(projectId, backupId), { method: 'DELETE' }), 'Could not remove the backup record.');

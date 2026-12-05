@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { Link2Off, Trash2 } from 'lucide-react';
 import type { Project } from '@/features/projects/types/Project';
-import { Button } from '@/shared/components/Button';
-import { Modal } from '@/shared/components/Modal';
+import { Button } from '@/shared/components/actions/Button';
+import { Alert } from '@/shared/components/feedback/Alert';
+import { Dialog } from '@/shared/components/overlays/dialog/Dialog';
 
 export type ProjectRemovalAction = 'unlink' | 'delete-repository';
 
@@ -35,9 +36,10 @@ export const RemoveProjectDialog = ({
   };
 
   return (
-    <Modal
+    <Dialog
       open
       onClose={onClose}
+      dismissible={!busy}
       title="Remove project"
       description={`Choose what should happen to ${project.fullName}.`}
       size="lg"
@@ -59,6 +61,7 @@ export const RemoveProjectDialog = ({
                 variant="secondary"
                 onClick={onUnlink}
                 disabled={busy}
+                loading={busyAction === 'unlink'}
                 className="mt-4 w-full sm:w-auto"
               >
                 {busyAction === 'unlink' ? 'Unlinking…' : 'Unlink from Mooi'}
@@ -97,6 +100,7 @@ export const RemoveProjectDialog = ({
                   variant="danger"
                   type="submit"
                   disabled={busy || confirmation !== project.fullName}
+                  loading={busyAction === 'delete-repository'}
                   className="w-full sm:w-fit"
                 >
                   {busyAction === 'delete-repository' ? 'Deleting…' : 'Delete repository'}
@@ -106,12 +110,8 @@ export const RemoveProjectDialog = ({
           </div>
         </section>
 
-        {error ? (
-          <p role="alert" className="rounded-xl border border-danger/40 bg-danger-soft px-4 py-3 text-sm text-danger">
-            {error}
-          </p>
-        ) : null}
+        {error ? <Alert tone="danger">{error}</Alert> : null}
       </div>
-    </Modal>
+    </Dialog>
   );
 };

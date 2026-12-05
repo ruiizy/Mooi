@@ -1,4 +1,4 @@
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet } from '@tanstack/react-router';
 import { ROUTES } from '@/app/routes';
 import { useSessionSync } from '@/features/auth/hooks/useSessionSync';
 import { useTokenRenewal } from '@/features/auth/hooks/useTokenRenewal';

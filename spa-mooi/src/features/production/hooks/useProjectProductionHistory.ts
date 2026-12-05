@@ -5,6 +5,8 @@ import type { ProductionDeployment } from '@/features/production/types/Productio
 interface UseProjectProductionHistory {
   deployments: ProductionDeployment[];
   loading: boolean;
+  /** The first load finished (with or without an error). */
+  loaded: boolean;
   error: string | null;
   reload: () => void;
   remove: (operationId: string) => void;
@@ -14,6 +16,7 @@ interface UseProjectProductionHistory {
 export const useProjectProductionHistory = (projectId: string | undefined, refreshKey: string): UseProjectProductionHistory => {
   const [deployments, setDeployments] = useState<ProductionDeployment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
 
@@ -24,7 +27,7 @@ export const useProjectProductionHistory = (projectId: string | undefined, refre
     fetchProjectProductionDeployments(projectId)
       .then((page) => { if (active) { setDeployments(page.deployments); setError(null); } })
       .catch((failure: Error) => { if (active) setError(failure.message); })
-      .finally(() => { if (active) setLoading(false); });
+      .finally(() => { if (active) { setLoading(false); setLoaded(true); } });
     return () => { active = false; };
   }, [projectId, refreshKey, revision]);
 
@@ -32,5 +35,5 @@ export const useProjectProductionHistory = (projectId: string | undefined, refre
   const remove = useCallback((operationId: string) =>
     setDeployments((current) => current.filter((item) => item.operationId !== operationId)), []);
 
-  return { deployments, loading, error, reload, remove };
+  return { deployments, loading, loaded, error, reload, remove };
 };
